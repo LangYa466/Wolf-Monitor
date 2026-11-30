@@ -16,6 +16,9 @@
     "lint": "bunx --bun next lint"
   },
   "dependencies": {
+    "@fontsource/geist": "5.3.0",
+    "@fontsource/jetbrains-mono": "5.3.0",
+    "@fontsource/noto-sans-sc": "5.3.1",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "ipaddr.js": "2.5.0",

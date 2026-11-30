@@ -1,15 +1,16 @@
 import "./globals.css";
+// Fonts ship in node_modules, so `next build` never fetches from Google.
+import "@fontsource/geist/400.css";
+import "@fontsource/geist/500.css";
+import "@fontsource/noto-sans-sc/400.css";
+import "@fontsource/noto-sans-sc/500.css";
+import "@fontsource/jetbrains-mono/400.css";
+import "@fontsource/jetbrains-mono/500.css";
 import { Suspense } from "react";
 import type { Metadata, Viewport } from "next";
-import { Geist, Noto_Sans_SC, JetBrains_Mono } from "next/font/google";
 import AppShell from "@/components/AppShell";
 import { I18nProvider } from "@/lib/i18n";
 import { NavProgress } from "@/components/NavProgress";
-
-// Self-hosted at build time via next/font — no runtime CDN fetch, no Referer leak.
-const geist = Geist({ subsets: ["latin"], weight: ["400", "500"], display: "swap", variable: "--font-geist" });
-const noto = Noto_Sans_SC({ subsets: ["latin"], weight: ["400", "500"], display: "swap", variable: "--font-noto-sc" });
-const mono = JetBrains_Mono({ subsets: ["latin"], weight: ["400", "500"], display: "swap", variable: "--font-jetbrains-mono" });
 
 export const metadata: Metadata = {
   title: "Wolf-Monitor",
@@ -28,7 +29,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="zh-Hant" className={`dark ${geist.variable} ${noto.variable} ${mono.variable}`}>
+    <html lang="zh-Hant" className="dark">
       <head>
         {/*
           OS / distro logo icon font (font-logos). Pinned to an exact version
