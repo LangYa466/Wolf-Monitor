@@ -74,8 +74,8 @@ func (c *Collector) Host() HostInfo {
 	if sm, err := mem.SwapMemory(); err == nil {
 		hi.SwapTotal = sm.Total
 	}
-	if usage, err := disk.Usage(rootPath()); err == nil {
-		hi.DiskTotal = usage.Total
+	if space, ok := localDiskSpace(); ok {
+		hi.DiskTotal = space.total
 	}
 	return hi
 }
@@ -110,9 +110,9 @@ func (c *Collector) Collect(ctx context.Context) Metrics {
 		m.SwapUsed = sm.Used
 	}
 
-	if usage, err := disk.Usage(rootPath()); err == nil {
-		m.DiskUsed = usage.Used
-		m.DiskPercent = round2(usage.UsedPercent)
+	if space, ok := localDiskSpace(); ok {
+		m.DiskUsed = space.used
+		m.DiskPercent = space.usedPercent()
 	}
 
 	// Disk IO — sum across physical devices.
