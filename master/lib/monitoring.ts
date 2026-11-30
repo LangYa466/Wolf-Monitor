@@ -22,6 +22,18 @@ const METRIC_COLUMN: Record<AlertMetric, string> = {
 
 const VALID_METRICS: readonly AlertMetric[] = ["cpu", "ram", "disk"];
 
+// Drops ids of nodes that no longer exist, so a settings form loaded before a
+// node was deleted can't write the dead id back.
+async function liveNodeIds(ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return ids;
+  const { rows } = await getPool().query<{ id: string }>(
+    `SELECT id FROM nodes WHERE id = ANY($1::text[])`,
+    [ids]
+  );
+  const live = new Set(rows.map((r) => r.id));
+  return ids.filter((id) => live.has(id));
+}
+
 // Reject targets that resolve to private / loopback / link-local space so a
 // compromised admin can't weaponise the node fleet as an internal port scanner.
 // Self-hosted deployments that legitimately probe LAN services can opt out via
@@ -109,7 +121,7 @@ export async function upsertAlertRule(
     threshold: clamp(rule.threshold ?? 80, 0, 100),
     ratio: clamp(rule.ratio ?? 0.8, 0, 1),
     windowMinutes: Math.max(1, Math.round(rule.windowMinutes ?? 15)),
-    targets: rule.targets ?? [],
+    targets: await liveNodeIds(rule.targets ?? []),
     exclude: rule.exclude ?? false,
     enabled: rule.enabled ?? true,
   };
@@ -238,7 +250,7 @@ export async function upsertPingTask(
     target,
     type,
     intervalSeconds: Math.max(5, Math.round(task.intervalSeconds ?? 60)),
-    nodeIds: task.nodeIds ?? [],
+    nodeIds: await liveNodeIds(task.nodeIds ?? []),
     exclude: task.exclude ?? false,
     enabled: task.enabled ?? true,
   };
