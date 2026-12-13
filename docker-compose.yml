@@ -16,7 +16,7 @@ services:
       retries: 20
 
   master:
-    image: ghcr.io/langya466/wolf-monitor:${WOLF_VERSION:-1.9.0}
+    image: ghcr.io/langya466/wolf-monitor:${WOLF_VERSION:-1.9.1}
     container_name: wolf-master
     restart: unless-stopped
     depends_on:

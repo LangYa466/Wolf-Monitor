@@ -80,7 +80,7 @@ fetch() {
   if command -v curl >/dev/null 2>&1; then
     curl -fsSL --max-time 60 "$1" -o "$2"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$2" "$1"
+    wget -q --timeout=60 --tries=1 -O "$2" "$1"
   else
     err "need curl or wget"
   fi
@@ -89,7 +89,18 @@ fetch() {
 # Download to a temp file then move into place, so a failed/partial download
 # never clobbers a working binary.
 TMP="$(mktemp)"
-fetch "$URL" "$TMP" || err "download failed"
+if ! fetch "$URL" "$TMP"; then
+  if [ -n "$PROXY" ] || [ "${NO_VERIFY_CHECKSUM:-0}" = 1 ]; then
+    rm -f "$TMP"
+    err "download failed"
+  fi
+  # Keep PROXY empty so the fallback binary requires GitHub's own checksum.
+  info "direct download failed; retrying via ghfast.top"
+  if ! fetch "https://ghfast.top/${URL}" "$TMP"; then
+    rm -f "$TMP"
+    err "mirror download failed"
+  fi
+fi
 
 # ── verify SHA256 against the release manifest ──────────────────────────────
 # We always try github.com directly first so a malicious proxy can't swap both
