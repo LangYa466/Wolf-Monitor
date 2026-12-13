@@ -65,13 +65,13 @@ created automatically on first request (`CREATE TABLE IF NOT EXISTS`):
 
 ```sh
 cp .env.example .env        # set DATABASE_URL only
-bun install
+npm ci                  # Node.js 26.15.0+
 
 # (a) plain Next.js — nodes must use transport: http
-bun dev                 # http://localhost:3000
+npm run dev             # http://localhost:3000
 
 # (b) custom server with the node WebSocket endpoint
-bun dev:ws              # http://localhost:8080  + ws /api/ws/node
+npm run dev:ws              # http://localhost:8080  + ws /api/ws/node
 ```
 
 Open the app, complete `/setup` to create the admin account, then copy the
@@ -81,15 +81,15 @@ Open the app, complete `/setup` to create the admin account, then copy the
 # websocket (needs dev:ws / start:ws)
 ../node/wolf-node -e ws://localhost:8080 -t "<NODE_TOKEN>"
 
-# http (works against bun dev too)
+# http (works against npm run dev too)
 ../node/wolf-node -e http://localhost:3000 -t "<NODE_TOKEN>" -transport http
 ```
 
 ## Self-host (with node WebSocket)
 
 ```sh
-bun build
-DATABASE_URL=postgres://... PORT=8080 bun start:ws
+npm run build
+DATABASE_URL=postgres://... PORT=8080 npm run start:ws
 ```
 
 `server.ts` serves both the dashboard and the `/api/ws/node` websocket on the

@@ -554,7 +554,12 @@ export async function deleteNodeToken(token: string): Promise<void> {
 // matching live sockets when a token is revoked.
 
 type TokenRevokedListener = (token: string) => void;
-const revokeListeners = new Set<TokenRevokedListener>();
+// Next routes and the custom server compile separate copies of this module.
+const runtimeAuth = globalThis as typeof globalThis & {
+  wolfRevocations?: Set<TokenRevokedListener>;
+  wolfCronSecret?: string;
+};
+const revokeListeners = runtimeAuth.wolfRevocations ??= new Set<TokenRevokedListener>();
 
 export function onTokenRevoked(fn: TokenRevokedListener): () => void {
   revokeListeners.add(fn);
@@ -762,12 +767,11 @@ export function tokenFromHeader(header: string | null): string | null {
 // secret (set via setRuntimeCronSecret from the self-host server boot) is
 // configured, /api/cron/check rejects all callers. This keeps the heavy
 // evaluate() + prune DELETEs behind a credential by default.
-let RUNTIME_CRON_SECRET = "";
 export function setRuntimeCronSecret(s: string): void {
-  RUNTIME_CRON_SECRET = s || "";
+  runtimeAuth.wolfCronSecret = s;
 }
 export function cronValid(authHeader: string | null): boolean {
-  const secret = process.env.CRON_SECRET || RUNTIME_CRON_SECRET || "";
+  const secret = process.env.CRON_SECRET || runtimeAuth.wolfCronSecret || "";
   if (secret === "") return false;
   const provided = tokenFromHeader(authHeader);
   return provided ? safeEqualStr(provided, secret) : false;

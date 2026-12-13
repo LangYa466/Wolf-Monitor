@@ -1,5 +1,6 @@
 # dependencies / build output
 node_modules/
+/master/server.mjs
 .next/
 out/
 *.tsbuildinfo

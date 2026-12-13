@@ -16,11 +16,7 @@ services:
       retries: 20
 
   master:
-    build:
-      context: ./master
-      args:
-        NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY}
-    image: wolf-master:local
+    image: ghcr.io/langya466/wolf-monitor:${WOLF_VERSION:-1.9.0}
     container_name: wolf-master
     restart: unless-stopped
     depends_on:
@@ -31,7 +27,7 @@ services:
       WOLF_SECRET_KEY: ${WOLF_SECRET_KEY:?set WOLF_SECRET_KEY (= OLD DATABASE_URL literal) in .env}
       WOLF_TRUST_PROXY_HEADERS: "1"
       TRUST_PROXY: ${TRUST_PROXY:-cloudflare,nginx}
-      NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-${NEXT_PUBLIC_TURNSTILE_SITE_KEY:-}}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY}
       PORT: "8080"
       HOST: 0.0.0.0

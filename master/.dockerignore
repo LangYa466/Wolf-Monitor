@@ -1,4 +1,6 @@
 node_modules
+server.mjs
+.env*
 .next
 .git
 *.log

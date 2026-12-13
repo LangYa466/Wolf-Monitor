@@ -13,9 +13,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Radar } from "lucide-react";
 
-// Public site key is baked in at build time. When unset the widget is skipped
-// entirely and the form behaves like it did before Turnstile was added.
-const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? "";
 const TURNSTILE_SCRIPT_SRC =
   "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
@@ -59,7 +56,7 @@ function loadTurnstile(): Promise<void> {
   return turnstileLoader;
 }
 
-export default function AuthForm({ mode }: { mode: "setup" | "login" }) {
+export default function AuthForm({ mode, siteKey = "" }: { mode: "setup" | "login"; siteKey?: string }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -70,7 +67,7 @@ export default function AuthForm({ mode }: { mode: "setup" | "login" }) {
 
   // Turnstile only gates the login form. Setup runs on first boot before any
   // captcha config could exist; requiring one there would lock the operator out.
-  const showCaptcha = mode === "login" && Boolean(TURNSTILE_SITE_KEY);
+  const showCaptcha = mode === "login" && Boolean(siteKey);
 
   const resetCaptcha = useCallback(() => {
     setCaptchaToken("");
@@ -101,7 +98,7 @@ export default function AuthForm({ mode }: { mode: "setup" | "login" }) {
         if (!captchaRef.current || !window.turnstile) return;
         if (widgetIdRef.current) return; // already rendered
         widgetIdRef.current = window.turnstile.render(captchaRef.current, {
-          sitekey: TURNSTILE_SITE_KEY,
+          sitekey: siteKey,
           theme: "auto",
           callback: (token: string) => setCaptchaToken(token),
           "expired-callback": () => setCaptchaToken(""),
@@ -114,7 +111,7 @@ export default function AuthForm({ mode }: { mode: "setup" | "login" }) {
     return () => {
       cancelled = true;
     };
-  }, [showCaptcha]);
+  }, [showCaptcha, siteKey]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();

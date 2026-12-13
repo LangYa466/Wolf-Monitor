@@ -1,19 +1,17 @@
 {
   "name": "wolf-monitor-master",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.4.3",
-  "engines": {
-    "bun": ">=1.2.0"
-  },
+  "engines": { "node": ">=26.15.0" },
   "scripts": {
-    "dev": "bunx --bun next dev",
-    "dev:ws": "bun server.ts",
-    "build": "bunx --bun next build",
-    "start": "bunx --bun next start",
-    "start:ws": "NODE_ENV=production bun server.ts",
-    "lint": "bunx --bun next lint"
+    "dev": "next dev",
+    "dev:ws": "npm run build:server && node --env-file-if-exists=.env server.mjs",
+    "build:server": "esbuild server.ts --bundle --platform=node --target=node26 --packages=external --format=esm --outfile=server.mjs",
+    "build": "next build && npm run build:server",
+    "start": "next start",
+    "start:ws": "NODE_ENV=production node --env-file-if-exists=.env server.mjs",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@fontsource/geist": "5.3.0",
@@ -24,14 +22,14 @@
     "ipaddr.js": "2.5.0",
     "lru-cache": "11.5.3",
     "lucide-react": "1.61.0",
-    "next": "16.4.2",
+    "next": "16.5.1",
     "pg": "8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "request-ip": "3.3.0",
     "tailwind-merge": "3.7.0",
     "validator": "13.15.35",
-    "ws": "8.22.0"
+    "ws": "8.23.2"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.3.3",
@@ -43,13 +41,14 @@
     "@types/validator": "13.15.10",
     "@types/ws": "8.18.2",
     "autoprefixer": "10.6.1",
+    "esbuild": "0.28.2",
     "postcss": "8.5.31",
     "tailwindcss": "4.3.3",
     "typescript": "7.0.2"
   },
   "overrides": {
     "nanoid": "^3.3.18",
-    "postcss": "^8.5.26",
+    "postcss": "$postcss",
     "sharp": ">=0.35.5",
     "source-map-js": ">=1.2.2"
   }

@@ -71,6 +71,20 @@ func (w *WSReporter) connect() error {
 	}
 	conn.SetReadLimit(4 << 10)
 	w.conn = conn
+	// Gorilla dispatches ping and close handlers only while reading.
+	go func() {
+		for {
+			if _, _, err := conn.NextReader(); err != nil {
+				w.mu.Lock()
+				if w.conn == conn {
+					_ = conn.Close()
+					w.conn = nil
+				}
+				w.mu.Unlock()
+				return
+			}
+		}
+	}()
 	return nil
 }
 

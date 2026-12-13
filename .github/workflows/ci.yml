@@ -38,6 +38,7 @@ jobs:
         working-directory: node
         run: |
           go vet ./...
+          go test ./...
           go build ./...
       - name: govulncheck
         working-directory: node
@@ -46,19 +47,21 @@ jobs:
           "$(go env GOPATH)/bin/govulncheck" ./...
 
   master:
-    name: master · bun build
+    name: master · Node.js build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v7
         with:
-          bun-version: 1.4.3
+          node-version: 26.15.0
+          cache: npm
+          cache-dependency-path: master/package-lock.json
       - name: install
         working-directory: master
-        run: bun install --frozen-lockfile
+        run: npm ci
       - name: audit
         working-directory: master
-        run: bun audit --audit-level=high
+        run: npm audit --audit-level=high
       - name: build
         working-directory: master
-        run: bun run build
+        run: npm run build

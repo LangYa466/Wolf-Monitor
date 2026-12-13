@@ -1,5 +1,5 @@
 // Custom Next.js server that adds a WebSocket endpoint for nodes running with
-// `transport: ws`. Use this when self-hosting (`bun dev:ws` / `start:ws`).
+// `transport: ws`. Use this when self-hosting (`npm run dev:ws` / `start:ws`).
 //
 // Deployments that can't proxy WebSockets (serverless platforms, certain
 // reverse proxies) should run nodes with `transport: http` -> /api/report
@@ -8,7 +8,6 @@
 
 import { createServer, type IncomingMessage } from "http";
 import type { Duplex } from "stream";
-import { parse } from "url";
 import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import next from "next";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -63,7 +62,7 @@ function connIp(request: IncomingMessage): string {
 // Live connection bookkeeping + per-IP handshake rate window.
 const wsConnPerIp = new Map<string, number>();
 let wsConnTotal = 0;
-const wsHandshakeWindow = new Map<string, number[]>();
+const wsHandshakeWindow = new LRUCache<string, number[]>({ max: 10000, ttl: 60_000 });
 function handshakeAllowed(ip: string): boolean {
   const now = Date.now();
   const cutoff = now - 60_000;
@@ -213,7 +212,7 @@ interface NodeReport {
 
 app.prepare().then(() => {
   const server = createServer((req, res) => {
-    handle(req, res, parse(req.url || "/", true));
+    void handle(req, res);
   });
 
   // Persist a report by forwarding to the existing /api/report route so all
@@ -228,7 +227,9 @@ app.prepare().then(() => {
       method: "POST",
       headers,
       body: JSON.stringify(report),
+      signal: AbortSignal.timeout(15000),
     });
+    await res.body?.cancel();
     if (!res.ok) {
       throw new Error(`report route ${res.status}`);
     }
@@ -298,6 +299,7 @@ app.prepare().then(() => {
         return; // ignore malformed frames
       }
       if (!report?.host?.hostname || !report?.metrics) return;
+      if (report.token !== token) return ws.close(1008, "token mismatch");
       // Pin hostname to first valid frame; downstream /api/report enforces
       // token<->hostname binding too, this is defense-in-depth against the
       // legacy shared-token transport spoofing one connection across hosts.
@@ -318,7 +320,8 @@ app.prepare().then(() => {
   });
 
   server.on("upgrade", async (request, socket, head) => {
-    const { pathname } = parse(request.url || "/", true);
+    const url = URL.parse(request.url || "/", "http://localhost");
+    const pathname = url?.pathname;
     if (pathname !== WS_PATH) {
       socket.destroy();
       return;
@@ -351,8 +354,7 @@ app.prepare().then(() => {
     const m = /^Bearer\s+([A-Za-z0-9\-_.=]{8,256})$/.exec(auth.trim());
     let token: string | null = m ? m[1] : null;
     if (!token) {
-      const q = parse(request.url || "/", true).query;
-      const qt = q?.token;
+      const qt = url?.searchParams.get("token");
       if (typeof qt === "string" && /^[A-Za-z0-9\-_.=]{8,256}$/.test(qt)) {
         token = qt;
       }
@@ -370,6 +372,10 @@ app.prepare().then(() => {
       return denyUpgrade(socket, 401, "Unauthorized");
     }
 
+    if (socket.destroyed) return;
+    if (wsConnTotal >= WS_MAX_CONN_TOTAL || (wsConnPerIp.get(ip) || 0) >= WS_MAX_CONN_PER_IP) {
+      return denyUpgrade(socket, 429, "Too Many Connections");
+    }
     const authedToken = token;
     wss.handleUpgrade(request, socket, head, (ws) => {
       wss.emit("connection", ws, request, authedToken);
@@ -393,9 +399,12 @@ app.prepare().then(() => {
   setRuntimeCronSecret(cronSecret);
   async function tick(): Promise<void> {
     try {
-      await fetch(`http://127.0.0.1:${port}/api/cron/check`, {
+      const response = await fetch(`http://127.0.0.1:${port}/api/cron/check`, {
         headers: { authorization: `Bearer ${cronSecret}` },
+        signal: AbortSignal.timeout(60000),
       });
+      await response.body?.cancel();
+      if (!response.ok) console.error("[eval] tick HTTP status:", response.status);
     } catch (err) {
       console.error("[eval] tick failed:", (err as Error).message);
     }

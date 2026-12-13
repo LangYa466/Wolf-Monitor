@@ -1,9 +1,6 @@
 // Optional Cloudflare Turnstile verification for the login endpoint.
 //
-// Activated only when TURNSTILE_SECRET_KEY is set — otherwise verify() is a
-// no-op and callers behave exactly as before. The public site key is exposed
-// to the browser as NEXT_PUBLIC_TURNSTILE_SITE_KEY (baked at build time by
-// Next.js); the widget on the login page renders iff that is present.
+// The dynamic login page supplies the public site key at runtime.
 
 const VERIFY_URL =
   "https://challenges.cloudflare.com/turnstile/v0/siteverify";

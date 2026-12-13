@@ -14,7 +14,31 @@ permissions:
   contents: write
 
 jobs:
+  master:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate release tag
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./master/package.json').version")"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Publish master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$image:${GITHUB_REF_NAME#v}" -t "$image:$GITHUB_REF_NAME" -t "$image:latest" master
   release:
+    needs: master
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -64,6 +88,9 @@ jobs:
       - name: Upload to release
         uses: softprops/action-gh-release@v3
         with:
+          generate_release_notes: true
+          body: |
+            Master: `ghcr.io/langya466/wolf-monitor:${{ github.ref_name }}` (Linux amd64 and arm64).
           files: |
             node/dist/wolf-node_*
             node/dist/SHA256SUMS
