@@ -37,7 +37,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointMan
 ```
 
 **Optional GitHub proxy** (faster downloads in some regions) — append
-`-p https://ghfast.top` (Linux) or `'-Proxy' 'https://ghfast.top'` (Windows).
+`-p https://hk.gh-proxy.com` (Linux) or `'-Proxy' 'https://hk.gh-proxy.com'` (Windows).
 
 Other flags: `-T http` (transport, use when the master can't proxy WebSockets), `-i 5` (interval),
 `-V v1.0.0` (pin a release). Binaries come from the repo's GitHub Releases

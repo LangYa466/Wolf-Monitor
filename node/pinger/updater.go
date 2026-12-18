@@ -14,10 +14,16 @@ import (
 	"time"
 )
 
-// ghfastProxy is the mirror the auto-fallback wraps GitHub URLs through when
-// direct GitHub is unreachable. Kept in sync with the CN_DEFAULT_PROXY
-// constant in master/components/SettingsView.tsx.
-const ghfastProxy = "https://ghfast.top"
+// bootstrapMirrors are tried in order when direct GitHub is unreachable; the
+// first one that answers wins. The first entry matches CN_DEFAULT_PROXY in
+// master/components/SettingsView.tsx and the fallback list in install.sh.
+var bootstrapMirrors = []string{
+	"https://hk.gh-proxy.com",
+	"https://cdn.gh-proxy.com",
+	"https://v6.gh-proxy.com",
+}
+
+const installScriptURL = "https://raw.githubusercontent.com/LangYa466/Wolf-Monitor/main/node/install.sh"
 
 // updateCooldown bounds how often a node will re-attempt a self-update. If
 // install.sh fails (network blip, GitHub asset not ready, checksum mismatch)
@@ -143,8 +149,8 @@ func (r *Runner) maybeSelfUpdate(desired string) {
 
 // pickBootstrapProxy probes whether the paths install.sh will hit are
 // reachable from this host. If not (mainland-CN networks routinely block
-// them), returns ghfast.top so the self-updater can wrap both the bootstrap
-// fetch and the binary+SHA256SUMS downloads through the mirror. Returns ""
+// them), returns the first reachable mirror so the self-updater can wrap both
+// the bootstrap fetch and the binary+SHA256SUMS downloads through it. Returns ""
 // when direct GitHub works — no mirror means install.sh keeps its clean
 // trust anchor (checksum manifest fetched via github.com), which is the
 // strong default.
@@ -157,29 +163,48 @@ func (r *Runner) maybeSelfUpdate(desired string) {
 func pickBootstrapProxy() string {
 	probes := []string{
 		"https://github.com/LangYa466/Wolf-Monitor/releases/latest/download/SHA256SUMS",
-		"https://raw.githubusercontent.com/LangYa466/Wolf-Monitor/main/node/install.sh",
+		installScriptURL,
 	}
-	client := &http.Client{Timeout: 4 * time.Second}
-	// If ANY probe fails or times out, route through the mirror — one broken
-	// CDN is enough to make install.sh fail, and the mirror covers both.
+	// If ANY probe fails, route through a mirror — one broken CDN is enough
+	// to make install.sh fail, and the mirror covers both.
+	direct := true
 	for _, u := range probes {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
-		if err != nil {
-			cancel()
-			continue
-		}
-		resp, err := client.Do(req)
-		cancel()
-		if err != nil {
-			return ghfastProxy
-		}
-		resp.Body.Close()
-		if resp.StatusCode >= 500 {
-			return ghfastProxy
+		if !reachable(u, 500) {
+			direct = false
+			break
 		}
 	}
-	return ""
+	if direct {
+		return ""
+	}
+	return pickMirror(bootstrapMirrors, reachable)
+}
+
+// pickMirror returns the first mirror that can serve install.sh, or the first
+// mirror when none answers so install.sh still gets a chance to retry.
+func pickMirror(mirrors []string, ok func(url string, maxStatus int) bool) string {
+	for _, m := range mirrors {
+		if ok(m+"/"+installScriptURL, 400) {
+			return m
+		}
+	}
+	return mirrors[0]
+}
+
+// reachable reports whether a HEAD request answers below maxStatus within 4s.
+func reachable(url string, maxStatus int) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode < maxStatus
 }
 
 // runInstallScript launches install.sh in a DETACHED systemd transient unit
@@ -219,7 +244,7 @@ func runInstallScript(master, token, version, transport string, interval int, pr
 	// intact.
 	const script = `#!/bin/bash
 set -e
-raw="https://raw.githubusercontent.com/LangYa466/Wolf-Monitor/main/node/install.sh"
+raw="` + installScriptURL + `"
 PROXY="$6"
 if [ -n "$PROXY" ]; then
   url="${PROXY%/}/$raw"

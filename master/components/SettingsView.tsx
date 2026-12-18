@@ -61,11 +61,11 @@ function safeProxy(raw: string | undefined): string {
   return SAFE_PROXY_RE.test(v) ? v : "";
 }
 // Default GitHub mirror auto-applied to install snippets for CN-flagged nodes
-// when no admin-configured proxy is in effect. ghfast.top is the same mirror
-// the "GitHub proxy" setting placeholder hints at — keeping it in lockstep so
-// behavior matches the option's docs. Subject to the same SAFE_PROXY_RE check
-// as user input, so a future typo here can't sneak past the snippet sanitizer.
-const CN_DEFAULT_PROXY = "https://ghfast.top";
+// when no admin-configured proxy is in effect. It is the same mirror the
+// "GitHub proxy" setting placeholder hints at and the node self-updater tries
+// first. Subject to the same SAFE_PROXY_RE check as user input, so a future
+// typo here can't sneak past the snippet sanitizer.
+const CN_DEFAULT_PROXY = "https://hk.gh-proxy.com";
 
 function InstallSnippet({
   base,
@@ -117,8 +117,8 @@ function InstallSnippet({
 }
 
 // proxyForNode picks the install-snippet mirror for a given server. Admin's
-// configured proxy always wins; otherwise CN-flagged nodes get the default
-// ghfast mirror so install/self-update doesn't hang on github.com behind the
+// configured proxy always wins; otherwise CN-flagged nodes get the
+// default mirror so install/self-update doesn't hang on github.com behind the
 // GFW. Returns { proxy, autoCn } so the UI can label the auto path.
 function proxyForNode(
   country: string | null,
@@ -548,7 +548,7 @@ function ServersSection({
   const base = `${proto === "wss" ? "https" : "http"}://${origin}`;
   // Active GitHub mirror — empty when off or when the saved URL doesn't pass
   // the https://host[:port] allowlist. No implicit third-party fallback:
-  // silently routing every operator's install through ghfast.top means a
+  // silently routing every operator's install through a public mirror means a
   // mirror compromise pivots to root on every new node. Admin must opt in
   // by entering an explicit, validated https mirror URL.
   const activeProxy = ghProxyEnabled ? safeProxy(ghProxyUrl) : "";
@@ -619,7 +619,7 @@ function ServersSection({
               <Input
                 value={ghProxyUrl}
                 onChange={(e) => setGhProxyUrl(e.target.value)}
-                placeholder="https://ghfast.top"
+                placeholder={CN_DEFAULT_PROXY}
                 className="font-mono"
               />
               <Button variant="outline" size="sm" onClick={saveGhProxyUrl}>

@@ -5,7 +5,7 @@
 #     | sudo bash -s -- -e https://lg.langya.io -t YOUR_TOKEN
 #
 # Optional GitHub proxy (for mainland China etc.):
-#     ... | sudo bash -s -- -e https://lg.langya.io -t YOUR_TOKEN -p https://ghfast.top
+#     ... | sudo bash -s -- -e https://lg.langya.io -t YOUR_TOKEN -p https://hk.gh-proxy.com
 #
 set -euo pipefail
 
@@ -95,8 +95,15 @@ if ! fetch "$URL" "$TMP"; then
     err "download failed"
   fi
   # Keep PROXY empty so the fallback binary requires GitHub's own checksum.
-  info "direct download failed; retrying via ghfast.top"
-  if ! fetch "https://ghfast.top/${URL}" "$TMP"; then
+  MIRROR_OK=0
+  for MIRROR in https://hk.gh-proxy.com https://cdn.gh-proxy.com https://v6.gh-proxy.com; do
+    info "direct download failed; retrying via ${MIRROR}"
+    if fetch "${MIRROR}/${URL}" "$TMP"; then
+      MIRROR_OK=1
+      break
+    fi
+  done
+  if [ "$MIRROR_OK" != 1 ]; then
     rm -f "$TMP"
     err "mirror download failed"
   fi

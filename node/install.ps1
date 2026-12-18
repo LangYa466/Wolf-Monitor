@@ -3,7 +3,7 @@
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; iwr 'https://raw.githubusercontent.com/LangYa466/Wolf-Monitor/main/node/install.ps1' -UseBasicParsing -OutFile 'install.ps1'; & '.\install.ps1' '-e' 'https://lg.langya.io' '-t' 'YOUR_TOKEN'"
 #
 # Optional GitHub proxy:
-#   & '.\install.ps1' '-e' 'https://lg.langya.io' '-t' 'YOUR_TOKEN' '-Proxy' 'https://ghfast.top'
+#   & '.\install.ps1' '-e' 'https://lg.langya.io' '-t' 'YOUR_TOKEN' '-Proxy' 'https://hk.gh-proxy.com'
 
 param(
   [Parameter(Mandatory = $true)][Alias("e")][string]$Endpoint,
