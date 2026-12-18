@@ -35,6 +35,10 @@ const zhHant: Dict = {
   totalDown: "總下載",
   upRate: "上行速率",
   downRate: "下行速率",
+  totalCores: "總 CPU 核心",
+  totalMem: "總 RAM",
+  totalDisk: "總儲存",
+  totalSwap: "總 Swap",
 
   // summary
   totalServers: "總計伺服器",
@@ -267,6 +271,10 @@ const en: Dict = {
   totalDown: "Total down",
   upRate: "Up rate",
   downRate: "Down rate",
+  totalCores: "CPU cores",
+  totalMem: "Total RAM",
+  totalDisk: "Total storage",
+  totalSwap: "Total swap",
 
   totalServers: "Total",
   onlineServers: "Online",

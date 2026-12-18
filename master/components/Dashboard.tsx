@@ -6,7 +6,21 @@ import type { NodeView } from "@/lib/types";
 import { datetime, flagUrl, ibytes, pct, speed, uptime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import { LayoutGrid, List, ArrowUp, ArrowDown, ArrowUpDown, LayoutDashboard, Radar, AlertTriangle } from "lucide-react";
+import {
+  LayoutGrid,
+  List,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown,
+  ArrowLeftRight,
+  LayoutDashboard,
+  Radar,
+  AlertTriangle,
+  Cpu,
+  MemoryStick,
+  HardDrive,
+  type LucideIcon,
+} from "lucide-react";
 import { SegmentedControl } from "@/components/ui/segmented";
 import { SelectMenu } from "@/components/ui/select-menu";
 
@@ -107,12 +121,16 @@ export default function Dashboard({
   const online = nodes.filter((n) => n.online).length;
   const offline = nodes.length - online;
 
-  // Aggregate traffic for the avatar card.
+  // Aggregate traffic and fleet capacity for the avatar card.
   const totals = useMemo(() => {
     let up = 0,
       down = 0,
       upSpeed = 0,
-      downSpeed = 0;
+      downSpeed = 0,
+      cores = 0,
+      mem = 0,
+      disk = 0,
+      swap = 0;
     for (const n of nodes) {
       up += n.metrics.netSent || 0;
       down += n.metrics.netRecv || 0;
@@ -120,8 +138,12 @@ export default function Dashboard({
         upSpeed += n.metrics.netUpSpeed || 0;
         downSpeed += n.metrics.netDownSpeed || 0;
       }
+      cores += n.host.cpuCores || 0;
+      mem += n.host.memTotal || 0;
+      disk += n.host.diskTotal || 0;
+      swap += n.host.swapTotal || 0;
     }
-    return { up, down, upSpeed, downSpeed };
+    return { up, down, upSpeed, downSpeed, cores, mem, disk, swap };
   }, [nodes]);
 
   const filtered = useMemo(() => {
@@ -160,6 +182,12 @@ export default function Dashboard({
             <Traffic dir="down" label={t("totalDown")} value={ibytes(totals.down)} />
             <Traffic dir="up" label={t("upRate")} value={speed(totals.upSpeed)} live />
             <Traffic dir="down" label={t("downRate")} value={speed(totals.downSpeed)} live />
+          </div>
+          <div className="hidden grid-cols-2 gap-x-5 gap-y-1 border-l border-border pl-4 text-xs tnum lg:grid">
+            <Capacity icon={Cpu} label={t("totalCores")} value={`${totals.cores} ${t("cores")}`} />
+            <Capacity icon={MemoryStick} label={t("totalMem")} value={ibytes(totals.mem)} />
+            <Capacity icon={HardDrive} label={t("totalDisk")} value={ibytes(totals.disk)} />
+            <Capacity icon={ArrowLeftRight} label={t("totalSwap")} value={ibytes(totals.swap)} />
           </div>
           <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-primary/30 to-primary/5">
             <Radar className="size-6 text-primary" />
@@ -309,6 +337,16 @@ function Traffic({
       >
         {value}
       </span>
+    </div>
+  );
+}
+
+function Capacity({ icon: Icon, label, value }: { icon: LucideIcon; label: string; value: string }) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <Icon className="size-3 text-muted-foreground" />
+      <span className="text-muted-foreground">{label}</span>
+      <span className="ml-auto min-w-[84px] text-right font-semibold tabular-nums">{value}</span>
     </div>
   );
 }
