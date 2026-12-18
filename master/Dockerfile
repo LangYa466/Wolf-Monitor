@@ -1,4 +1,4 @@
-ARG NODE_IMAGE=node:26.15.0-bookworm-slim
+ARG NODE_IMAGE=node:26.15.1-bookworm-slim
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS builder
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1

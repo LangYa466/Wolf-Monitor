@@ -65,7 +65,7 @@ created automatically on first request (`CREATE TABLE IF NOT EXISTS`):
 
 ```sh
 cp .env.example .env        # set DATABASE_URL only
-npm ci                  # Node.js 26.15.0+
+npm ci                  # Node.js 26.x, at least 26.15.1 (CVE-2026-143945)
 
 # (a) plain Next.js — nodes must use transport: http
 npm run dev             # http://localhost:3000

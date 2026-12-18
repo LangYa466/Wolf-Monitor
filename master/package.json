@@ -1,9 +1,9 @@
 {
   "name": "wolf-monitor-master",
-  "version": "1.9.2",
+  "version": "1.9.3",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=26.15.0" },
+  "engines": { "node": "^26.15.1" },
   "scripts": {
     "dev": "next dev",
     "dev:ws": "npm run build:server && node --env-file-if-exists=.env server.mjs",
