@@ -176,9 +176,8 @@ async function tokenAuthorizedAtUpgrade(token: string | null): Promise<boolean> 
   try {
     // Look up by token_hash so the equality is over a fixed-width digest and
     // the DB doesn't have to store plaintext. The OR-on-plaintext branch
-    // catches ancient rows whose token_hash hasn't been backfilled yet
-    // (pre-pgcrypto deployments); the auth layer lazily migrates them on
-    // the first authorize.
+    // catches legacy rows whose token_hash hasn't been backfilled yet; the
+    // auth layer lazily migrates them on the first authorize.
     const digest = createHash("sha256").update(token).digest("hex");
     const { rows } = await pool.query<{ "?column?": number }>(
       `SELECT 1 FROM node_tokens

@@ -252,13 +252,12 @@ ALTER TABLE node_tokens ADD COLUMN IF NOT EXISTS claimed_node_id TEXT;
 -- envelope of the plaintext (see token_enc below); legacy rows that still
 -- have the plaintext in the token column are lazily migrated on first read.
 ALTER TABLE node_tokens ADD COLUMN IF NOT EXISTS token_hash TEXT;
+-- Built-in sha256() (PG 11+), not pgcrypto's digest(): an unknown function
+-- fails at parse time, so an extension guard in WHERE can't skip it.
 UPDATE node_tokens
-   SET token_hash = encode(digest(token, 'sha256'), 'hex')
+   SET token_hash = encode(sha256(convert_to(token, 'UTF8')), 'hex')
  WHERE token_hash IS NULL
-   AND EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto');
--- pgcrypto may not be installed; new inserts always populate token_hash from
--- the application layer, and the auth-layer lazy migration backfills any
--- pre-pgcrypto rows on first authorize.
+   AND token IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS node_tokens_hash ON node_tokens (token_hash);
 
 -- AES-256-GCM envelope of the plaintext admission token, wrapped under the
