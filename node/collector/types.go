@@ -32,6 +32,15 @@ type HostInfo struct {
 	// is "guest" or "host" (or empty).
 	Virtualization string `json:"virtualization"`
 	VirtRole       string `json:"virtRole"`
+	// GPUs lists physical GPUs; omitted when the machine has none (VMs with
+	// only an emulated display adapter).
+	GPUs []GPU `json:"gpus,omitempty"`
+}
+
+// GPU is one graphics card. VRAM is 0 when the driver doesn't expose it.
+type GPU struct {
+	Name string `json:"name"`
+	VRAM uint64 `json:"vram,omitempty"`
 }
 
 // Metrics is the live, fast-changing sample.

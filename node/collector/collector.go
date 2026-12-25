@@ -28,6 +28,7 @@ type Collector struct {
 
 	cpuModel     string
 	cpuCores     int
+	gpus         []GPU
 	agentVersion string
 }
 
@@ -44,6 +45,7 @@ func New() *Collector {
 	if n, err := cpu.Counts(true); err == nil {
 		c.cpuCores = n
 	}
+	c.gpus = detectGPUs()
 	return c
 }
 
@@ -53,6 +55,7 @@ func (c *Collector) Host() HostInfo {
 		OS:           "unknown",
 		CPUModel:     c.cpuModel,
 		CPUCores:     c.cpuCores,
+		GPUs:         c.gpus,
 		AgentVersion: c.agentVersion,
 	}
 

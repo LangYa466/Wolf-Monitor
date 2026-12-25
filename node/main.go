@@ -40,8 +40,8 @@ func main() {
 	col := collector.New()
 	col.SetAgentVersion(Version)
 	hostInfo := col.Host()
-	log.Printf("host: %s (%s/%s) cores=%d mem=%dMB",
-		hostInfo.Hostname, hostInfo.OS, hostInfo.KernelArch, hostInfo.CPUCores, hostInfo.MemTotal/1024/1024)
+	log.Printf("host: %s (%s/%s) cores=%d mem=%dMB gpus=%d",
+		hostInfo.Hostname, hostInfo.OS, hostInfo.KernelArch, hostInfo.CPUCores, hostInfo.MemTotal/1024/1024, len(hostInfo.GPUs))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

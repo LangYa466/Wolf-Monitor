@@ -5,7 +5,7 @@ import {
   randomBytes,
   scryptSync,
 } from "crypto";
-import type { HostInfo, Metrics, NodeView, Report } from "./types";
+import { MAX_GPUS, MAX_GPU_NAME, type HostInfo, type Metrics, type NodeView, type Report } from "./types";
 import { decodeNodeId, encodeNodeId } from "./opaqueid";
 
 // A node is considered offline if no report arrived within this window.
@@ -516,6 +516,15 @@ function sanitizeHost(h: HostInfo): HostInfo {
     agentVersion: s(h?.agentVersion, 64),
     virtualization: s(h?.virtualization, 32),
     virtRole: s(h?.virtRole, 16),
+    // Key omitted for GPU-less machines so the UI can hide the field.
+    ...(Array.isArray(h?.gpus) && h.gpus.length > 0
+      ? {
+          gpus: h.gpus.slice(0, MAX_GPUS).map((g) => {
+            const vram = n(g?.vram);
+            return vram > 0 ? { name: s(g?.name, MAX_GPU_NAME), vram } : { name: s(g?.name, MAX_GPU_NAME) };
+          }),
+        }
+      : {}),
   };
 }
 

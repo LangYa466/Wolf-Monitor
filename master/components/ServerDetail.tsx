@@ -21,7 +21,7 @@ import { useI18n } from "@/lib/i18n";
 import { ChevronLeft, ArrowUp, ArrowDown, LayoutDashboard, Radar, AlertTriangle, Clock, Lock } from "lucide-react";
 import { SegmentedControl } from "@/components/ui/segmented";
 import { SelectMenu } from "@/components/ui/select-menu";
-import type { HostInfo } from "@/lib/types";
+import type { GpuInfo, HostInfo } from "@/lib/types";
 
 const POLL_MS = 3000;
 // Faster poll on the "RealTime" range so the chart tail keeps up with the 5s
@@ -369,6 +369,11 @@ export default function ServerDetail({
                 {host.cpuModel || "—"} · {host.cpuCores} {t("cores")}
               </span>
             </Field>
+            {host.gpus?.length ? (
+              <Field label={t("gpu")} className="col-span-2 sm:col-span-3 lg:col-span-3">
+                <span title={gpuLabel(host.gpus)}>{gpuLabel(host.gpus)}</span>
+              </Field>
+            ) : null}
 
             <Field label={t("load")}>
               {m.load1.toFixed(2)} / {m.load5.toFixed(2)} / {m.load15.toFixed(2)}
@@ -647,6 +652,17 @@ function NodeLatencyHistory({
       </div>
     </div>
   );
+}
+
+// gpuLabel renders identical cards once with a count, e.g.
+// "2 × NVIDIA GeForce RTX 4090 · 24 GiB / Intel UHD Graphics 770".
+function gpuLabel(gpus: GpuInfo[]): string {
+  const groups = new Map<string, number>();
+  for (const g of gpus) {
+    const key = g.vram ? `${g.name} · ${ibytes(g.vram)}` : g.name;
+    groups.set(key, (groups.get(key) ?? 0) + 1);
+  }
+  return [...groups].map(([key, count]) => (count > 1 ? `${count} × ${key}` : key)).join(" / ");
 }
 
 // virtLabel picks a human-friendly name for the hypervisor the agent detected.

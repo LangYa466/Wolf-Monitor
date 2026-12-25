@@ -22,7 +22,19 @@ export interface HostInfo {
   // Optional so older node binaries that don't set it still deserialize.
   virtualization?: string;
   virtRole?: string; // "guest" | "host" | ""
+  // Physical GPUs. Absent on machines without one (VMs with only an emulated
+  // display adapter) and on node binaries older than 1.9.7.
+  gpus?: GpuInfo[];
 }
+
+export interface GpuInfo {
+  name: string;
+  vram?: number; // bytes; absent when the driver doesn't expose it
+}
+
+// Bounds shared by the report sanitizers; the node caps itself to these.
+export const MAX_GPUS = 16;
+export const MAX_GPU_NAME = 128;
 
 export interface Metrics {
   uptime: number;

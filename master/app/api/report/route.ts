@@ -5,7 +5,7 @@ import { clientIp } from "@/lib/net";
 import { resolveCountry, shouldResolve } from "@/lib/geo";
 import { maybeEvaluate } from "@/lib/monitoring";
 import { takeToken, retryAfterSec } from "@/lib/ratelimit";
-import type { Report } from "@/lib/types";
+import { MAX_GPUS, MAX_GPU_NAME, type GpuInfo, type Report } from "@/lib/types";
 
 const RL_CAPACITY = 60;
 const RL_REFILL = 30;
@@ -58,6 +58,16 @@ function sanitizeHost(h: any): Report["host"] | null {
     if (h[k] === undefined || h[k] === null) continue;
     if (!isNonNegFinite(h[k])) return null;
     out[k] = h[k];
+  }
+  if (h.gpus !== undefined && h.gpus !== null) {
+    if (!Array.isArray(h.gpus) || h.gpus.length > MAX_GPUS) return null;
+    const gpus: GpuInfo[] = [];
+    for (const g of h.gpus) {
+      if (!g || typeof g !== "object" || !isStr(g.name, MAX_GPU_NAME)) return null;
+      if (g.vram !== undefined && g.vram !== null && !isNonNegFinite(g.vram)) return null;
+      gpus.push(g.vram ? { name: g.name, vram: g.vram } : { name: g.name });
+    }
+    if (gpus.length > 0) out.gpus = gpus;
   }
   return out;
 }
