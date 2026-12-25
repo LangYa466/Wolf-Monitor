@@ -655,14 +655,11 @@ function NodeLatencyHistory({
 }
 
 // gpuLabel renders identical cards once with a count, e.g.
-// "2 × NVIDIA GeForce RTX 4090 · 24 GiB / Intel UHD Graphics 770".
+// "2 × NVIDIA GeForce RTX 4090 / Intel UHD Graphics 770".
 function gpuLabel(gpus: GpuInfo[]): string {
   const groups = new Map<string, number>();
-  for (const g of gpus) {
-    const key = g.vram ? `${g.name} · ${ibytes(g.vram)}` : g.name;
-    groups.set(key, (groups.get(key) ?? 0) + 1);
-  }
-  return [...groups].map(([key, count]) => (count > 1 ? `${count} × ${key}` : key)).join(" / ");
+  for (const g of gpus) groups.set(g.name, (groups.get(g.name) ?? 0) + 1);
+  return [...groups].map(([name, count]) => (count > 1 ? `${count} × ${name}` : name)).join(" / ");
 }
 
 // virtLabel picks a human-friendly name for the hypervisor the agent detected.

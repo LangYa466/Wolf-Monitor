@@ -519,10 +519,7 @@ function sanitizeHost(h: HostInfo): HostInfo {
     // Key omitted for GPU-less machines so the UI can hide the field.
     ...(Array.isArray(h?.gpus) && h.gpus.length > 0
       ? {
-          gpus: h.gpus.slice(0, MAX_GPUS).map((g) => {
-            const vram = n(g?.vram);
-            return vram > 0 ? { name: s(g?.name, MAX_GPU_NAME), vram } : { name: s(g?.name, MAX_GPU_NAME) };
-          }),
+          gpus: h.gpus.slice(0, MAX_GPUS).map((g) => ({ name: s(g?.name, MAX_GPU_NAME) })),
         }
       : {}),
   };

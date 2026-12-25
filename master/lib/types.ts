@@ -29,7 +29,6 @@ export interface HostInfo {
 
 export interface GpuInfo {
   name: string;
-  vram?: number; // bytes; absent when the driver doesn't expose it
 }
 
 // Bounds shared by the report sanitizers; the node caps itself to these.

@@ -37,10 +37,9 @@ type HostInfo struct {
 	GPUs []GPU `json:"gpus,omitempty"`
 }
 
-// GPU is one graphics card. VRAM is 0 when the driver doesn't expose it.
+// GPU is one graphics card.
 type GPU struct {
 	Name string `json:"name"`
-	VRAM uint64 `json:"vram,omitempty"`
 }
 
 // Metrics is the live, fast-changing sample.

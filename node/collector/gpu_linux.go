@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -17,7 +16,6 @@ import (
 const (
 	pciDevicesDir    = "/sys/bus/pci/devices"
 	nvidiaSMITimeout = 5 * time.Second
-	mib              = 1 << 20
 )
 
 var pciIDsPaths = []string{"/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids", "/usr/share/pci.ids"}
@@ -35,19 +33,18 @@ type pciDisplay struct {
 	addr   string // 0000:07:00.0
 	vendor string // 10de
 	device string // 2803
-	vram   uint64 // bytes; amdgpu only
 }
 
 func detectGPUs() []GPU {
 	return collectGPUs(pciDevicesDir, pciIDsPaths, queryNvidiaSMI)
 }
 
-func collectGPUs(root string, idsPaths []string, smi func() map[string]GPU) []GPU {
+func collectGPUs(root string, idsPaths []string, smi func() map[string]string) []GPU {
 	devs := scanPCIDisplays(root)
 	if len(devs) == 0 {
 		return nil
 	}
-	var nv map[string]GPU
+	var nv map[string]string
 	for _, d := range devs {
 		if d.vendor == "10de" {
 			nv = smi()
@@ -57,17 +54,11 @@ func collectGPUs(root string, idsPaths []string, smi func() map[string]GPU) []GP
 	names := pciNames(idsPaths, devs)
 	out := make([]GPU, 0, len(devs))
 	for _, d := range devs {
-		g := GPU{Name: gpuName(d.vendor, d.device, names[d.vendor+":"+d.device]), VRAM: d.vram}
-		if s, ok := nv[d.addr]; ok {
-			if s.Name != "" {
-				g.Name = s.Name
-			}
-			if s.VRAM > 0 {
-				g.VRAM = s.VRAM
-			}
+		name := nv[d.addr]
+		if name == "" {
+			name = gpuName(d.vendor, d.device, names[d.vendor+":"+d.device])
 		}
-		g.Name = truncateUTF8(g.Name, maxGPUNameBytes)
-		out = append(out, g)
+		out = append(out, GPU{Name: truncateUTF8(name, maxGPUNameBytes)})
 	}
 	return out
 }
@@ -89,11 +80,7 @@ func scanPCIDisplays(root string) []pciDisplay {
 		if _, ok := gpuVendors[vendor]; !ok {
 			continue
 		}
-		d := pciDisplay{addr: strings.ToLower(e.Name()), vendor: vendor, device: readHex(dir, "device")}
-		if b, err := os.ReadFile(filepath.Join(dir, "mem_info_vram_total")); err == nil {
-			d.vram, _ = strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
-		}
-		out = append(out, d)
+		out = append(out, pciDisplay{addr: strings.ToLower(e.Name()), vendor: vendor, device: readHex(dir, "device")})
 		if len(out) == maxGPUs {
 			break
 		}
@@ -168,40 +155,33 @@ func gpuName(vendor, device, raw string) string {
 	return brand + " " + raw
 }
 
-// queryNvidiaSMI returns driver-reported name and VRAM keyed by PCI address.
+// queryNvidiaSMI returns driver-reported names keyed by PCI address.
 // Missing driver or tool yields nil, and callers fall back to pci.ids.
-func queryNvidiaSMI() map[string]GPU {
+func queryNvidiaSMI() map[string]string {
 	path, err := exec.LookPath("nvidia-smi")
 	if err != nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), nvidiaSMITimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--query-gpu=pci.bus_id,name,memory.total", "--format=csv,noheader,nounits").Output()
+	out, err := exec.CommandContext(ctx, path, "--query-gpu=pci.bus_id,name", "--format=csv,noheader").Output()
 	if err != nil {
 		return nil
 	}
 	return parseNvidiaSMI(string(out))
 }
 
-func parseNvidiaSMI(out string) map[string]GPU {
-	res := map[string]GPU{}
+func parseNvidiaSMI(out string) map[string]string {
+	res := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
-		f := strings.Split(line, ",")
-		if len(f) != 3 {
-			continue
-		}
-		bus := strings.ToLower(strings.TrimSpace(f[0]))
+		bus, name, ok := strings.Cut(line, ",")
+		bus = strings.ToLower(strings.TrimSpace(bus))
+		name = strings.TrimSpace(name)
 		// nvidia-smi pads the PCI domain to 8 digits; sysfs uses 4.
-		if len(bus) < len("0000:00:00.0") {
+		if !ok || name == "" || len(bus) < len("0000:00:00.0") {
 			continue
 		}
-		bus = bus[len(bus)-len("0000:00:00.0"):]
-		g := GPU{Name: strings.TrimSpace(f[1])}
-		if v, err := strconv.ParseUint(strings.TrimSpace(f[2]), 10, 64); err == nil {
-			g.VRAM = v * mib
-		}
-		res[bus] = g
+		res[bus[len(bus)-len("0000:00:00.0"):]] = name
 	}
 	return res
 }

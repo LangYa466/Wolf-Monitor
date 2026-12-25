@@ -64,8 +64,7 @@ function sanitizeHost(h: any): Report["host"] | null {
     const gpus: GpuInfo[] = [];
     for (const g of h.gpus) {
       if (!g || typeof g !== "object" || !isStr(g.name, MAX_GPU_NAME)) return null;
-      if (g.vram !== undefined && g.vram !== null && !isNonNegFinite(g.vram)) return null;
-      gpus.push(g.vram ? { name: g.name, vram: g.vram } : { name: g.name });
+      gpus.push({ name: g.name });
     }
     if (gpus.length > 0) out.gpus = gpus;
   }
