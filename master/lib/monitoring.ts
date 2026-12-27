@@ -23,15 +23,18 @@ const METRIC_COLUMN: Record<AlertMetric, string> = {
 const VALID_METRICS: readonly AlertMetric[] = ["cpu", "ram", "disk"];
 
 // Drops ids of nodes that no longer exist, so a settings form loaded before a
-// node was deleted can't write the dead id back.
-async function liveNodeIds(ids: string[]): Promise<string[]> {
+// node was deleted can't write the dead id back. Throws when that would empty an
+// allowlist, since an empty allowlist means "all nodes".
+async function liveNodeIds(ids: string[], exclude: boolean): Promise<string[]> {
   if (ids.length === 0) return ids;
   const { rows } = await getPool().query<{ id: string }>(
     `SELECT id FROM nodes WHERE id = ANY($1::text[])`,
     [ids]
   );
   const live = new Set(rows.map((r) => r.id));
-  return ids.filter((id) => live.has(id));
+  const kept = ids.filter((id) => live.has(id));
+  if (kept.length === 0 && !exclude) throw new Error("selected nodes no longer exist");
+  return kept;
 }
 
 // Reject targets that resolve to private / loopback / link-local space so a
@@ -121,7 +124,7 @@ export async function upsertAlertRule(
     threshold: clamp(rule.threshold ?? 80, 0, 100),
     ratio: clamp(rule.ratio ?? 0.8, 0, 1),
     windowMinutes: Math.max(1, Math.round(rule.windowMinutes ?? 15)),
-    targets: await liveNodeIds(rule.targets ?? []),
+    targets: await liveNodeIds(rule.targets ?? [], rule.exclude ?? false),
     exclude: rule.exclude ?? false,
     enabled: rule.enabled ?? true,
   };
@@ -250,7 +253,7 @@ export async function upsertPingTask(
     target,
     type,
     intervalSeconds: Math.max(5, Math.round(task.intervalSeconds ?? 60)),
-    nodeIds: await liveNodeIds(task.nodeIds ?? []),
+    nodeIds: await liveNodeIds(task.nodeIds ?? [], task.exclude ?? false),
     exclude: task.exclude ?? false,
     enabled: task.enabled ?? true,
   };
@@ -579,6 +582,17 @@ async function evaluateLoadAlerts(
 ) {
   const pool = getPool();
   const rules = await listAlertRules();
+
+  // Forget firing state for disabled rules and out-of-scope nodes, so bringing
+  // them back later doesn't send a stale recovery.
+  await pool.query(
+    `DELETE FROM alert_state s
+      USING alert_rules r
+      WHERE r.id = s.rule_id
+        AND (NOT r.enabled
+             OR (r.exclude AND r.targets ? s.node_id)
+             OR (NOT r.exclude AND r.targets <> '[]'::jsonb AND NOT r.targets ? s.node_id))`
+  );
 
   for (const rule of rules) {
     if (!rule.enabled) continue;

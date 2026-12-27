@@ -973,6 +973,13 @@ function AlertRules({ nodes }: { nodes: NodeView[] }) {
       ? t("selExclude", { n: r.targets.length })
       : t("selCount", { n: r.targets.length });
   };
+  const targetNames = (r: AlertRule): string =>
+    r.targets
+      .map((id) => {
+        const n = nodes.find((x) => x.id === id);
+        return n ? n.name?.trim() || n.host.hostname : id;
+      })
+      .join(", ");
 
   return (
     <Card>
@@ -997,7 +1004,7 @@ function AlertRules({ nodes }: { nodes: NodeView[] }) {
                 <TableCell>{r.threshold}%</TableCell>
                 <TableCell>{(r.ratio * 100).toFixed(0)}%</TableCell>
                 <TableCell>{r.windowMinutes}m</TableCell>
-                <TableCell className="max-w-[160px] truncate text-muted-foreground" title={r.targets.join(", ")}>{targetsLabel(r)}</TableCell>
+                <TableCell className="max-w-[160px] truncate text-muted-foreground" title={targetNames(r)}>{targetsLabel(r)}</TableCell>
                 <TableCell><OnOff on={r.enabled} /></TableCell>
                 <TableCell>
                   <div className="flex justify-end gap-0.5">

@@ -746,14 +746,16 @@ export async function deleteNode(id: string): Promise<void> {
     await client.query(`DELETE FROM ping_results WHERE node_id = $1`, [id]);
     await client.query(`DELETE FROM node_tokens WHERE node_id = $1`, [id]);
     // Prune the id from JSONB target arrays. `jsonb - text` doesn't exist on
-    // arrays, so use a subquery that rebuilds the array minus this id.
+    // arrays, so use a subquery that rebuilds the array minus this id. An empty
+    // allowlist means "all nodes", so disable one that held only this node.
     await client.query(
       `UPDATE alert_rules
           SET targets = COALESCE(
             (SELECT jsonb_agg(elem)
                FROM jsonb_array_elements_text(targets) elem
               WHERE elem <> $1),
-            '[]'::jsonb)
+            '[]'::jsonb),
+              enabled = enabled AND (exclude OR NOT targets <@ jsonb_build_array($1::text))
         WHERE targets ? $1`,
       [id],
     );
@@ -763,7 +765,8 @@ export async function deleteNode(id: string): Promise<void> {
             (SELECT jsonb_agg(elem)
                FROM jsonb_array_elements_text(node_ids) elem
               WHERE elem <> $1),
-            '[]'::jsonb)
+            '[]'::jsonb),
+              enabled = enabled AND (exclude OR NOT node_ids <@ jsonb_build_array($1::text))
         WHERE node_ids ? $1`,
       [id],
     );
