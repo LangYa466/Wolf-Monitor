@@ -5,7 +5,7 @@ import {
   randomBytes,
   scryptSync,
 } from "crypto";
-import { MAX_GPUS, MAX_GPU_NAME, type HostInfo, type Metrics, type NodeView, type Report } from "./types";
+import { MAX_GPUS, MAX_GPU_NAME, type GpuStat, type HostInfo, type Metrics, type NodeView, type Report } from "./types";
 import { decodeNodeId, encodeNodeId } from "./opaqueid";
 
 // A node is considered offline if no report arrived within this window.
@@ -203,6 +203,11 @@ ALTER TABLE metrics_history ADD COLUMN IF NOT EXISTS swap_used BIGINT NOT NULL D
 -- Windows without WMI), so the detail-page chart hides the panel when the
 -- window is all-zero rather than drawing a flat baseline.
 ALTER TABLE metrics_history ADD COLUMN IF NOT EXISTS cpu_temp DOUBLE PRECISION NOT NULL DEFAULT 0;
+-- UDP sockets, average GPU usage in % and the hottest GPU in °C. Constant
+-- defaults, so Postgres adds these without rewriting existing rows.
+ALTER TABLE metrics_history ADD COLUMN IF NOT EXISTS udp      BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE metrics_history ADD COLUMN IF NOT EXISTS gpu      DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE metrics_history ADD COLUMN IF NOT EXISTS gpu_temp DOUBLE PRECISION NOT NULL DEFAULT 0;
 
 -- Stable auto-increment id (hidden behind an encrypted opaque id in URLs) and
 -- an optional admin-set display name. Adding a serial column backfills existing
@@ -455,10 +460,22 @@ export function publicNodes(nodes: NodeView[]): NodeView[] {
         id: n.opaqueId, // url identity stays opaque
         opaqueId: n.opaqueId,
         name: n.name, // admin-set display name (intentional)
-        host: { ...n.host, hostname: "" },
-        // Strip cpuTemp — thermal readings expose bare-metal vs cloud-VM
+        // Addresses and the exact kernel tell an attacker where and what to
+        // probe, so they stay admin-only like the IP below.
+        host: {
+          ...n.host,
+          hostname: "",
+          ipv4: undefined,
+          ipv6: undefined,
+          kernelVersion: undefined,
+        },
+        // Strip temperatures — thermal readings expose bare-metal vs cloud-VM
         // status and can leak workload signals; treated like IP: admin-only.
-        metrics: { ...n.metrics, cpuTemp: 0 },
+        metrics: {
+          ...n.metrics,
+          cpuTemp: 0,
+          gpus: n.metrics.gpus?.map(({ usage }) => ({ usage })),
+        },
         lastSeen: n.lastSeen,
         online: n.online,
         ip: null,
@@ -497,6 +514,7 @@ const HISTORY_MIN_INTERVAL_MS = 5_000;
 function sanitizeHost(h: HostInfo): HostInfo {
   const s = (v: unknown, max: number) => String(v ?? "").slice(0, max);
   const n = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const resetDay = Math.min(31, Math.trunc(n(h?.trafficResetDay)));
   return {
     hostname: s(h?.hostname, 253),
     os: s(h?.os, 64),
@@ -514,8 +532,13 @@ function sanitizeHost(h: HostInfo): HostInfo {
     // renders "—".
     agentVersion: s(h?.agentVersion, 64),
     virtualization: s(h?.virtualization, 32),
-    virtRole: s(h?.virtRole, 16),
-    // Key omitted for GPU-less machines so the UI can hide the field.
+    osName: s(h?.osName, 128),
+    kernelVersion: s(h?.kernelVersion, 128),
+    cpuPhysicalCores: n(h?.cpuPhysicalCores),
+    // Keys below are omitted when absent so the UI can hide their fields.
+    ...(h?.ipv4 ? { ipv4: s(h.ipv4, 45) } : {}),
+    ...(h?.ipv6 ? { ipv6: s(h.ipv6, 45) } : {}),
+    ...(resetDay > 0 ? { trafficResetDay: resetDay } : {}),
     ...(Array.isArray(h?.gpus) && h.gpus.length > 0
       ? {
           gpus: h.gpus.slice(0, MAX_GPUS).map((g) => ({ name: s(g?.name, MAX_GPU_NAME) })),
@@ -553,7 +576,26 @@ function sanitizeMetrics(m: Metrics): Metrics {
     load5: n(m?.load5),
     load15: n(m?.load15),
     tcpConns: n(m?.tcpConns),
+    udpConns: n(m?.udpConns),
     procs: n(m?.procs),
+    ...(Array.isArray(m?.gpus) && m.gpus.length > 0
+      ? {
+          gpus: m.gpus.slice(0, MAX_GPUS).map((g) => ({
+            ...(g?.usage == null ? {} : { usage: n(g.usage) }),
+            ...(g?.temp == null ? {} : { temp: n(g.temp) }),
+          })),
+        }
+      : {}),
+  };
+}
+
+// gpuSummary condenses all cards into one history sample: average usage and the
+// hottest temperature.
+function gpuSummary(gpus: GpuStat[] = []): { usage: number; temp: number } {
+  const usage = gpus.flatMap((g) => g.usage ?? []);
+  return {
+    usage: usage.length ? usage.reduce((a, b) => a + b, 0) / usage.length : 0,
+    temp: Math.max(0, ...gpus.flatMap((g) => g.temp ?? [])),
   };
 }
 
@@ -597,9 +639,15 @@ export async function saveReport(
   // reboot. v1.7.8 treated each such dip as a reboot and re-added the whole
   // lifetime total, inflating one node ~11x. An unreported (0) previous boot
   // time never counts as a reboot.
+  //
+  // A node with a monthly reset keeps its totals across reboots by itself, so
+  // those are stored as reported and nothing is banked.
+  const MONTHLY = `COALESCE((EXCLUDED.host->>'trafficResetDay')::int, 0) > 0`;
   const REBOOTED = `(COALESCE((nodes.host->>'bootTime')::bigint, 0) > 0
      AND COALESCE((EXCLUDED.host->>'bootTime')::bigint, 0)
-         > COALESCE((nodes.host->>'bootTime')::bigint, 0) + 30)`;
+         > COALESCE((nodes.host->>'bootTime')::bigint, 0) + 30
+     AND COALESCE((nodes.host->>'trafficResetDay')::int, 0) = 0
+     AND NOT ${MONTHLY})`;
   const { rows } = await pool.query<{
     sort_order: number;
     country: string | null;
@@ -623,11 +671,11 @@ export async function saveReport(
            net_recv_last = $8::bigint,
            metrics = jsonb_set(
              jsonb_set(EXCLUDED.metrics, '{netSent}',
-               to_jsonb(nodes.net_sent_off
+               to_jsonb(CASE WHEN ${MONTHLY} THEN 0 ELSE nodes.net_sent_off END
                  + CASE WHEN ${REBOOTED} THEN nodes.net_sent_last ELSE 0 END
                  + $7::bigint)),
              '{netRecv}',
-             to_jsonb(nodes.net_recv_off
+             to_jsonb(CASE WHEN ${MONTHLY} THEN 0 ELSE nodes.net_recv_off END
                + CASE WHEN ${REBOOTED} THEN nodes.net_recv_last ELSE 0 END
                + $8::bigint)),
            last_seen = EXCLUDED.last_seen,
@@ -647,11 +695,12 @@ export async function saveReport(
     [id, now, HISTORY_MIN_INTERVAL_MS],
   );
   if (claim.rowCount === 1) {
+    const gpu = gpuSummary(safeMetrics.gpus);
     await pool.query(
       `INSERT INTO metrics_history
          (node_id, ts, cpu, mem_pct, disk_pct, net_up, net_down, disk_r, disk_w,
-          procs, tcp, mem_used, swap_used, cpu_temp)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+          procs, tcp, mem_used, swap_used, cpu_temp, udp, gpu, gpu_temp)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
       [
         id,
         now,
@@ -667,6 +716,9 @@ export async function saveReport(
         safeMetrics.memUsed,
         safeMetrics.swapUsed,
         safeMetrics.cpuTemp ?? 0,
+        safeMetrics.udpConns ?? 0,
+        gpu.usage,
+        gpu.temp,
       ]
     );
   }
@@ -868,6 +920,9 @@ export interface HistoryPoint {
   memUsed: number;
   swapUsed: number;
   cpuTemp: number;
+  udp: number;
+  gpu: number; // average usage in %
+  gpuTemp: number; // hottest card in °C
 }
 
 // Public callers (guests on a public dashboard) receive the opaque (encrypted)
@@ -911,7 +966,7 @@ export async function getHistory(
   if (noWindow) {
     const { rows } = await getPool().query(
       `SELECT ts, cpu, mem_pct, disk_pct, net_up, net_down, disk_r, disk_w,
-              procs, tcp, mem_used, swap_used, cpu_temp
+              procs, tcp, mem_used, swap_used, cpu_temp, udp, gpu, gpu_temp
          FROM metrics_history
         WHERE node_id = $1
         ORDER BY ts DESC
@@ -933,6 +988,9 @@ export async function getHistory(
         memUsed: Number(r.mem_used),
         swapUsed: Number(r.swap_used),
         cpuTemp: Number(r.cpu_temp) || 0,
+        udp: Number(r.udp),
+        gpu: r.gpu,
+        gpuTemp: r.gpu_temp,
       }))
       .reverse();
   }
@@ -955,7 +1013,10 @@ export async function getHistory(
             AVG(tcp)::float8       AS tcp,
             AVG(mem_used)::float8  AS mem_used,
             AVG(swap_used)::float8 AS swap_used,
-            AVG(cpu_temp)::float8  AS cpu_temp
+            AVG(cpu_temp)::float8  AS cpu_temp,
+            AVG(udp)::float8       AS udp,
+            AVG(gpu)::float8       AS gpu,
+            AVG(gpu_temp)::float8  AS gpu_temp
        FROM metrics_history
       WHERE node_id = $1 AND ts >= $2
       GROUP BY bucket_ts
@@ -977,6 +1038,9 @@ export async function getHistory(
     memUsed: Number(r.mem_used),
     swapUsed: Number(r.swap_used),
     cpuTemp: Number(r.cpu_temp) || 0,
+    udp: Number(r.udp),
+    gpu: r.gpu,
+    gpuTemp: r.gpu_temp,
   }));
 }
 

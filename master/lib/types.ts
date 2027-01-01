@@ -17,18 +17,30 @@ export interface HostInfo {
   // their build version so the admin UI can show fleet-wide drift and the
   // desiredAgentVersion directive can pick the right targets.
   agentVersion?: string;
-  // Virtualization type reported by the agent — "" (bare metal) or a
-  // hypervisor name like "kvm" / "vmware" / "xen" / "docker" / "lxc".
-  // Optional so older node binaries that don't set it still deserialize.
+  // Hypervisor or container runtime in systemd-detect-virt's vocabulary
+  // ("kvm", "microsoft", "lxc", ...), "" on bare metal.
   virtualization?: string;
-  virtRole?: string; // "guest" | "host" | ""
   // Physical GPUs. Absent on machines without one (VMs with only an emulated
   // display adapter) and on node binaries older than 1.9.7.
   gpus?: GpuInfo[];
+  // Absent on node binaries older than 1.10.0.
+  osName?: string; // "Debian GNU/Linux 13.8 (trixie)", "Proxmox VE 9.3.1 (trixie)"
+  kernelVersion?: string;
+  cpuPhysicalCores?: number; // 0 when unknown
+  ipv4?: string;
+  ipv6?: string;
+  // When set, netSent/netRecv restart on this day of every month.
+  trafficResetDay?: number;
 }
 
 export interface GpuInfo {
   name: string;
+}
+
+// Live reading of one GPU. Values its driver doesn't publish are absent.
+export interface GpuStat {
+  usage?: number; // 0..100
+  temp?: number; // °C
 }
 
 // Bounds shared by the report sanitizers; the node caps itself to these.
@@ -41,6 +53,8 @@ export interface Metrics {
   // CPU package temperature in °C, or 0 when the platform doesn't expose a
   // usable sensor (most cloud VMs, containers, Windows without WMI).
   cpuTemp?: number;
+  // Lines up with HostInfo.gpus; absent when no card has readings.
+  gpus?: GpuStat[];
   memUsed: number;
   memPercent: number;
   swapUsed: number;
@@ -58,6 +72,7 @@ export interface Metrics {
   load5: number;
   load15: number;
   tcpConns: number;
+  udpConns?: number;
   procs: number;
 }
 

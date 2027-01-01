@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { NextRequest, NextResponse, after } from "next/server";
 import { getNodeNet, saveReport } from "@/lib/db";
 import { authorizeReport, tokenFromHeader } from "@/lib/auth";
@@ -5,7 +6,7 @@ import { clientIp } from "@/lib/net";
 import { resolveCountry, shouldResolve } from "@/lib/geo";
 import { maybeEvaluate } from "@/lib/monitoring";
 import { takeToken, retryAfterSec } from "@/lib/ratelimit";
-import { MAX_GPUS, MAX_GPU_NAME, type GpuInfo, type Report } from "@/lib/types";
+import { MAX_GPUS, MAX_GPU_NAME, type GpuInfo, type GpuStat, type Report } from "@/lib/types";
 
 const RL_CAPACITY = 60;
 const RL_REFILL = 30;
@@ -43,7 +44,7 @@ function sanitizeHost(h: any): Report["host"] | null {
   const strFields: Array<[string, number]> = [
     ["os", 64], ["platform", 64], ["platformVersion", 64],
     ["arch", 32], ["cpuModel", 128], ["agentVersion", 64],
-    ["virtualization", 32], ["virtRole", 16],
+    ["virtualization", 32], ["osName", 128], ["kernelVersion", 128],
   ];
   for (const [k, max] of strFields) {
     if (h[k] === undefined || h[k] === null) continue;
@@ -53,10 +54,16 @@ function sanitizeHost(h: any): Report["host"] | null {
   const numFields = [
     "cpuCores", "memTotal", "swapTotal", "diskTotal",
     "bootTime", "bootTimeMs", "uptimeSec",
+    "cpuPhysicalCores", "trafficResetDay",
   ];
   for (const k of numFields) {
     if (h[k] === undefined || h[k] === null) continue;
     if (!isNonNegFinite(h[k])) return null;
+    out[k] = h[k];
+  }
+  for (const [k, family] of [["ipv4", 4], ["ipv6", 6]] as const) {
+    if (h[k] === undefined || h[k] === null) continue;
+    if (typeof h[k] !== "string" || isIP(h[k]) !== family) return null;
     out[k] = h[k];
   }
   if (h.gpus !== undefined && h.gpus !== null) {
@@ -92,7 +99,7 @@ function sanitizeMetrics(m: any, host: any): Report["metrics"] | null {
   // columns even though the node binary reported them correctly.
   const cntKeys = [
     "netUpSpeed", "netDownSpeed", "diskReadSpeed", "diskWriteSpeed",
-    "procs", "tcpConns", "memUsed", "swapUsed",
+    "procs", "tcpConns", "udpConns", "memUsed", "swapUsed",
     "uptime", "netSent", "netRecv",
     "diskUsed", "diskReadBytes", "diskWriteBytes",
     "load1", "load5", "load15",
@@ -109,9 +116,25 @@ function sanitizeMetrics(m: any, host: any): Report["metrics"] | null {
   }
   out.procs = Math.trunc(out.procs);
   out.tcpConns = Math.trunc(out.tcpConns);
+  out.udpConns = Math.trunc(out.udpConns);
   out.uptime = Math.trunc(out.uptime);
   if (m.cpuTemp !== undefined && m.cpuTemp !== null) {
     out.cpuTemp = Math.min(150, m.cpuTemp);
+  }
+  if (m.gpus !== undefined && m.gpus !== null) {
+    if (!Array.isArray(m.gpus) || m.gpus.length > MAX_GPUS) return null;
+    const gpus: GpuStat[] = [];
+    for (const g of m.gpus) {
+      if (!g || typeof g !== "object") return null;
+      const stat: GpuStat = {};
+      for (const [k, max] of [["usage", 100], ["temp", 150]] as const) {
+        if (g[k] === undefined || g[k] === null) continue;
+        if (!isNonNegFinite(g[k])) return null;
+        stat[k] = Math.min(max, g[k]);
+      }
+      gpus.push(stat);
+    }
+    if (gpus.length > 0) out.gpus = gpus;
   }
   if (isNonNegFinite(host?.memTotal)) out.memUsed = clamp(out.memUsed, 0, host.memTotal);
   if (isNonNegFinite(host?.swapTotal)) out.swapUsed = clamp(out.swapUsed, 0, host.swapTotal);

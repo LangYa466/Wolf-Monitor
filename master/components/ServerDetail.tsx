@@ -170,6 +170,7 @@ export default function ServerDetail({
   }
 
   const { host, metrics: m } = node;
+  const resetDay = host.trafficResetDay;
   const xLabel = rangeXLabel(range, points);
   const swapPct = host.swapTotal > 0 ? (m.swapUsed / host.swapTotal) * 100 : 0;
 
@@ -188,9 +189,11 @@ export default function ServerDetail({
   const netUp = points.map((p) => p.netUp);
   const netDown = points.map((p) => p.netDown);
   const tcp = points.map((p) => p.tcp);
+  const udp = points.map((p) => p.udp);
+  const udpConns = m.udpConns ?? 0;
 
   const procsMax = niceMax(Math.max(m.procs, ...procs, 1));
-  const tcpMax = niceMax(Math.max(m.tcpConns, ...tcp, 1));
+  const connMax = niceMax(Math.max(m.tcpConns, udpConns, ...tcp, ...udp, 1));
   const tempCurrent = m.cpuTemp ?? 0;
   const tempPeak = Math.max(tempCurrent, ...cpuTemp);
   const tempMax = niceMax(Math.max(tempPeak, 60));
@@ -275,14 +278,50 @@ export default function ServerDetail({
       timestamps={ts}
     />
   );
-  const tcpChart = (
+  const connChart = (
     <MetricChart
-      id="c-tcp"
-      title={t("chTcp")}
-      legend={<span className="text-foreground">{m.tcpConns}</span>}
-      series={[{ data: tcp, color: C.cyan, area: true, name: "TCP", format: procFmt }]}
-      max={tcpMax}
-      yLabels={[String(tcpMax), String(Math.round(tcpMax / 2)), "0"]}
+      id="c-conn"
+      title={t("chConns")}
+      legend={
+        <span className="text-foreground">
+          {m.tcpConns} / {udpConns}
+        </span>
+      }
+      series={[
+        { data: tcp, color: C.cyan, area: true, name: "TCP", format: procFmt },
+        { data: udp, color: C.purple, name: "UDP", format: procFmt },
+      ]}
+      max={connMax}
+      yLabels={[String(connMax), String(Math.round(connMax / 2)), "0"]}
+      xLeft={xLabel}
+      timestamps={ts}
+    />
+  );
+  // Usage (%) and temperature (°C) share the 0-100 axis. Each appears only when
+  // some card's driver publishes it.
+  const gpus = m.gpus ?? [];
+  const gpuSeries = [
+    ...(gpus.some((g) => g.usage != null)
+      ? [{ data: points.map((p) => p.gpu), color: C.green, area: true, name: t("gpuUsage"), format: pct }]
+      : []),
+    ...(gpus.some((g) => g.temp != null)
+      ? [{ data: points.map((p) => p.gpuTemp), color: C.maroon, name: t("gpuTemp"), format: tempFmt }]
+      : []),
+  ];
+  const gpuChart = gpuSeries.length > 0 && (
+    <MetricChart
+      id="c-gpu"
+      title={t("gpu")}
+      legend={gpus.map((g, i) => (
+        <span key={i} className="block text-foreground" title={host.gpus?.[i]?.name}>
+          {[g.usage != null && pct(g.usage), g.temp != null && tempFmt(g.temp)]
+            .filter(Boolean)
+            .join(" · ") || "—"}
+        </span>
+      ))}
+      series={gpuSeries}
+      max={100}
+      yLabels={["100", "50", "0"]}
       xLeft={xLabel}
       timestamps={ts}
     />
@@ -366,7 +405,10 @@ export default function ServerDetail({
             </Field>
             <Field label={t("cpu")} className="col-span-2 sm:col-span-1 lg:col-span-3">
               <span title={host.cpuModel}>
-                {host.cpuModel || "—"} · {host.cpuCores} {t("cores")}
+                {host.cpuModel || "—"} ·{" "}
+                {host.cpuPhysicalCores && host.cpuPhysicalCores < host.cpuCores
+                  ? `${host.cpuPhysicalCores} ${t("cores")} ${host.cpuCores} ${t("threads")}`
+                  : `${host.cpuCores} ${t("cores")}`}
               </span>
             </Field>
             {host.gpus?.length ? (
@@ -379,8 +421,12 @@ export default function ServerDetail({
               {m.load1.toFixed(2)} / {m.load5.toFixed(2)} / {m.load15.toFixed(2)}
             </Field>
             <Field label={t("virt")}>{virtLabel(host, t("virtBareMetal"))}</Field>
-            <Field label={t("totalUp")}>{ibytes(m.netSent)}</Field>
-            <Field label={t("totalDown")}>{ibytes(m.netRecv)}</Field>
+            <Field label={resetDay ? t("monthUp", { n: resetDay }) : t("totalUp")}>
+              {ibytes(m.netSent)}
+            </Field>
+            <Field label={resetDay ? t("monthDown", { n: resetDay }) : t("totalDown")}>
+              {ibytes(m.netRecv)}
+            </Field>
             <Field label={t("bootTime")} className="col-span-2 lg:col-span-1">
               <span suppressHydrationWarning>
                 {host.bootTime ? datetime(host.bootTime * 1000) : "—"}
@@ -389,6 +435,18 @@ export default function ServerDetail({
             <Field label={t("lastReport")} className="col-span-2">
               <span suppressHydrationWarning>{datetime(node.lastSeen)}</span>
             </Field>
+            {/* Guests never receive these. */}
+            {host.kernelVersion && (
+              <Field label={t("kernel")} className="col-span-2">
+                {host.kernelVersion}
+              </Field>
+            )}
+            {host.ipv4 && <Field label="IPv4">{host.ipv4}</Field>}
+            {host.ipv6 && (
+              <Field label="IPv6" className="col-span-2">
+                {host.ipv6}
+              </Field>
+            )}
           </dl>
         </div>
 
@@ -459,6 +517,7 @@ export default function ServerDetail({
           {diskChart}
           {memChart}
           {hasTemp && tempChart}
+          {gpuChart}
         </div>
       ) : (
         <div className="space-y-3">
@@ -484,7 +543,7 @@ export default function ServerDetail({
           />
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {procChart}
-            {tcpChart}
+            {connChart}
           </div>
           <NodeLatencyHistory nodeId={node.id} range={range} xLabel={xLabel} />
         </div>
@@ -669,29 +728,25 @@ function gpuLabel(gpus: GpuInfo[]): string {
 // bare metal — the caller substitutes the localized "Bare metal" label.
 function virtLabel(host: HostInfo, bareMetalLabel: string): string {
   const v = host.virtualization?.trim().toLowerCase() ?? "";
-  if (!v || v === "none") return bareMetalLabel;
+  if (!v) return bareMetalLabel;
   const pretty: Record<string, string> = {
-    kvm: "KVM",
-    qemu: "QEMU",
     vmware: "VMware",
     xen: "Xen",
-    hyperv: "Hyper-V",
-    "microsoft-hyperv": "Hyper-V",
-    virtualbox: "VirtualBox",
-    "oracle-virtualbox": "VirtualBox",
+    microsoft: "Hyper-V",
+    oracle: "VirtualBox",
+    amazon: "AWS Nitro",
+    google: "GCE",
+    apple: "Apple",
+    parallels: "Parallels",
+    bhyve: "bhyve",
+    "vm-other": "VM",
     docker: "Docker",
-    lxc: "LXC",
+    podman: "Podman",
+    kubernetes: "Kubernetes",
     "lxc-libvirt": "LXC",
     openvz: "OpenVZ",
-    "linux-vserver": "Linux-VServer",
-    "amazon-nitro": "AWS Nitro",
-    "google-cloud": "GCE",
-    "tencent-cloud": "腾讯云 CVM",
-    "alibaba-cloud": "阿里云 ECS",
-    "huawei-cloud": "华为云 ECS",
-    "oracle-cloud": "OCI",
-    vm: "VM",
-    parallels: "Parallels",
+    "systemd-nspawn": "systemd-nspawn",
+    "container-other": "Container",
   };
   return pretty[v] ?? v.toUpperCase();
 }
@@ -700,14 +755,12 @@ function virtLabel(host: HostInfo, bareMetalLabel: string): string {
 // rendered from the font-logos icon font (covers Linux distros + Windows/macOS).
 function OsBadge({ host }: { host: HostInfo }) {
   const { name, logo } = osDistro(host.platform, host.os);
-  const ver = host.platformVersion ? ` ${host.platformVersion}` : "";
+  // Nodes before 1.10.0 only report the distribution and its version.
+  const label = host.osName || [name, host.platformVersion].filter(Boolean).join(" ");
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="inline-flex max-w-full items-center gap-1.5" title={label}>
       <i className={cn(logo, "shrink-0 text-[15px] leading-none")} aria-hidden />
-      <span className="truncate">
-        {name}
-        {ver}
-      </span>
+      <span className="truncate">{label}</span>
     </span>
   );
 }

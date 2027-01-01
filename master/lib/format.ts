@@ -139,6 +139,7 @@ export function osDistro(
     [/debian/, "Debian", "fl-debian"],
     [/cent\s?os/, "CentOS", "fl-centos"],
     [/fedora/, "Fedora", "fl-fedora"],
+    [/nobara/, "Nobara", "fl-nobara"],
     [/red\s?hat|rhel/, "RHEL", "fl-redhat"],
     [/rocky/, "Rocky Linux", "fl-rocky-linux"],
     [/alma/, "AlmaLinux", "fl-almalinux"],
