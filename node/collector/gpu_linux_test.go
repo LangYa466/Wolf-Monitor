@@ -5,7 +5,7 @@ package collector
 import (
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -28,38 +28,38 @@ func writePCITree(t *testing.T, devs []fakePCI) string {
 	t.Helper()
 	root := t.TempDir()
 	for _, d := range devs {
-		dir := filepath.Join(root, d.addr)
-		files := map[string]string{"class": d.class, "vendor": d.vendor, "device": d.device}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		for name, v := range files {
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(v+"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
+		writeFiles(t, filepath.Join(root, d.addr), map[string]string{
+			"class": d.class + "\n", "vendor": d.vendor + "\n", "device": d.device + "\n",
+		})
 	}
 	return root
 }
 
-func TestCollectGPUs(t *testing.T) {
-	ids := filepath.Join(t.TempDir(), "pci.ids")
-	if err := os.WriteFile(ids, []byte(testPCIIDs), 0o644); err != nil {
-		t.Fatal(err)
+func cardNames(cards []gpuCard) []string {
+	var names []string
+	for _, c := range cards {
+		names = append(names, c.name)
 	}
+	return names
+}
+
+func TestPCIGPUs(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"pci.ids": testPCIIDs})
+	ids := filepath.Join(dir, "pci.ids")
 	vmAdapters := []fakePCI{
 		{"0000:00:02.0", "0x030000", "0x1234", "0x1111"}, // QEMU std VGA
 		{"0000:00:03.0", "0x030000", "0x1013", "0x00b8"}, // Cirrus
 		{"0000:03:00.0", "0x030000", "0x102b", "0x0536"}, // Matrox G200 BMC
 		{"0000:04:00.0", "0x030000", "0x1a03", "0x2000"}, // ASPEED BMC
 	}
-	noSMI := func() map[string]string { return nil }
+	noSMI := func() []nvidiaRow { return nil }
 
 	tests := []struct {
 		name string
 		devs []fakePCI
-		smi  func() map[string]string
-		want []GPU
+		smi  func() []nvidiaRow
+		want []string
 	}{
 		{name: "vm only", devs: vmAdapters, smi: noSMI, want: nil},
 		{
@@ -71,10 +71,10 @@ func TestCollectGPUs(t *testing.T) {
 				{"0000:00:1f.0", "0x038000", "0x8086", "0xa780"},
 			}, vmAdapters...),
 			smi: noSMI,
-			want: []GPU{
-				{Name: "Intel UHD Graphics 770"},
-				{Name: "NVIDIA GeForce RTX 4060 Ti"},
-				{Name: "AMD Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M"},
+			want: []string{
+				"Intel UHD Graphics 770",
+				"NVIDIA GeForce RTX 4060 Ti",
+				"AMD Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M",
 			},
 		},
 		{
@@ -83,40 +83,88 @@ func TestCollectGPUs(t *testing.T) {
 				{"0000:07:00.0", "0x030000", "0x10de", "0x2803"},
 				{"0000:08:00.0", "0x030200", "0x10de", "0x9999"},
 			},
-			smi: func() map[string]string {
-				return parseNvidiaSMI("00000000:07:00.0, NVIDIA GeForce RTX 4060 Ti\n00000000:08:00.0, NVIDIA Unknown\n")
+			smi: func() []nvidiaRow {
+				return parseNvidiaSMI("00000000:07:00.0, 1, 30, NVIDIA GeForce RTX 4060 Ti\n00000000:08:00.0, 1, 30, NVIDIA Unknown\n")
 			},
-			want: []GPU{
-				{Name: "NVIDIA GeForce RTX 4060 Ti"},
-				{Name: "NVIDIA Unknown"},
-			},
+			want: []string{"NVIDIA GeForce RTX 4060 Ti", "NVIDIA Unknown"},
 		},
 		{
 			name: "unknown device without pci.ids entry",
 			devs: []fakePCI{{"0000:07:00.0", "0x030200", "0x10de", "0x2330"}, {"0000:09:00.0", "0x030000", "0x10de", "0xffff"}},
 			smi:  noSMI,
-			want: []GPU{{Name: "NVIDIA H100 SXM5 80GB"}, {Name: "NVIDIA GPU ffff"}},
+			want: []string{"NVIDIA H100 SXM5 80GB", "NVIDIA GPU ffff"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			root := writePCITree(t, tt.devs)
-			got := collectGPUs(root, []string{filepath.Join(t.TempDir(), "missing"), ids}, tt.smi)
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("got %+v, want %+v", got, tt.want)
+			got := cardNames(pciGPUs(writePCITree(t, tt.devs), []string{filepath.Join(t.TempDir(), "missing"), ids}, tt.smi))
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("got %q, want %q", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestCollectGPUsCapsCount(t *testing.T) {
+func TestPCIGPUsCapsCount(t *testing.T) {
 	var devs []fakePCI
 	for i := range maxGPUs + 4 {
 		devs = append(devs, fakePCI{addr: "0000:" + string(rune('a'+i)) + "0:00.0", class: "0x030200", vendor: "0x10de", device: "0x2330"})
 	}
-	got := collectGPUs(writePCITree(t, devs), nil, func() map[string]string { return nil })
+	got := pciGPUs(writePCITree(t, devs), nil, func() []nvidiaRow { return nil })
 	if len(got) != maxGPUs {
 		t.Fatalf("got %d GPUs, want %d", len(got), maxGPUs)
+	}
+}
+
+func TestSysfsGPUStat(t *testing.T) {
+	amd := t.TempDir()
+	writeFiles(t, amd, map[string]string{
+		"gpu_busy_percent":          "37\n",
+		"power/runtime_status":      "active\n",
+		"hwmon/hwmon3/temp1_input":  "48500\n",
+		"hwmon/hwmon3/temp2_input":  "60000\n",
+		"hwmon/hwmon3/power1_input": "1\n",
+	})
+	if s := sysfsGPUStat(amd); s.Usage == nil || *s.Usage != 37 || s.Temp == nil || *s.Temp != 48.5 {
+		t.Errorf("amdgpu: %+v", s)
+	}
+	old := t.TempDir()
+	writeFiles(t, old, map[string]string{"hwmon/hwmon0/temp1_input": "52000\n"})
+	if s := sysfsGPUStat(old); s.Usage != nil || s.Temp == nil || *s.Temp != 52 {
+		t.Errorf("radeon publishes temperature only: %+v", s)
+	}
+	asleep := t.TempDir()
+	writeFiles(t, asleep, map[string]string{"power/runtime_status": "suspended\n", "gpu_busy_percent": "0\n"})
+	if s := sysfsGPUStat(asleep); s != (GPUStat{}) {
+		t.Errorf("a suspended card must be left alone: %+v", s)
+	}
+}
+
+func TestBoardGPUs(t *testing.T) {
+	cases := []struct {
+		name  string
+		cards map[string][2]string // card -> driver, compatible
+		want  []string
+	}{
+		{"raspberry pi 5", map[string][2]string{
+			"card0": {"v3d", "brcm,2712-v3d\x00"}, "card1": {"vc4-drm", "brcm,bcm2712-vc6\x00"},
+		}, []string{"Broadcom VideoCore VII"}},
+		{"rockchip", map[string][2]string{"card0": {"rockchip-drm", "rockchip,display-subsystem\x00"}, "card1": {"panfrost", "rockchip,rk3568-mali\x00arm,mali-g52\x00"}}, []string{"ARM Mali-G52"}},
+		{"snapdragon", map[string][2]string{"card0": {"msm", "qcom,adreno-750.1\x00qcom,adreno\x00"}}, []string{"Qualcomm Adreno 750"}},
+		{"vm", map[string][2]string{"card0": {"bochs-drm", ""}, "card1": {"virtio_gpu", ""}}, nil},
+	}
+	for _, c := range cases {
+		drm := t.TempDir()
+		for card, info := range c.cards {
+			writeFiles(t, filepath.Join(drm, card), map[string]string{"device/of_node/compatible": info[1]})
+			if err := os.Symlink("../../../bus/platform/drivers/"+info[0], filepath.Join(drm, card, "device/driver")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeFiles(t, filepath.Join(drm, "card0-HDMI-A-1"), map[string]string{"status": "connected\n"})
+		if got := boardGPUs(drm); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

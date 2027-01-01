@@ -37,23 +37,24 @@ func main() {
 	}
 	defer rep.Close()
 
-	col := collector.New()
-	col.SetAgentVersion(Version)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	col := collector.New(cfg.collectorOptions(binDir()), Version)
+	defer col.Close()
+	go col.Run(ctx)
+
+	// Prime the collector so the first reported sample carries real rates.
+	col.Collect(ctx)
 	hostInfo := col.Host()
 	log.Printf("host: %s (%s/%s) cores=%d mem=%dMB gpus=%d",
 		hostInfo.Hostname, hostInfo.OS, hostInfo.KernelArch, hostInfo.CPUCores, hostInfo.MemTotal/1024/1024, len(hostInfo.GPUs))
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// Latency-monitoring runner: pulls assigned tcp/icmp probes from the master
 	// and reports results over http. Also threads the build version through
 	// so the runner can see `desiredAgentVersion` in /api/tasks responses and
 	// self-update via install.sh when the admin sets a new target.
 	go pinger.NewRunnerFull(cfg.Master, cfg.Token, hostInfo.Hostname, cfg.Insecure, cfg.Transport, cfg.Interval, Version).Run(ctx)
-
-	// Prime the collector so the first reported sample carries real IO/net rates.
-	col.Collect(ctx)
 
 	ticker := time.NewTicker(time.Duration(cfg.Interval) * time.Second)
 	defer ticker.Stop()
@@ -65,10 +66,11 @@ func main() {
 			log.Println("shutting down")
 			return
 		case <-ticker.C:
+			metrics := col.Collect(ctx)
 			report := collector.Report{
 				Token:    cfg.Token,
 				Host:     col.Host(),
-				Metrics:  col.Collect(ctx),
+				Metrics:  metrics,
 				ClientTS: time.Now().UnixMilli(),
 			}
 			if err := rep.Send(report); err != nil {

@@ -2,85 +2,115 @@ package collector
 
 import (
 	"context"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
 	"time"
 
-	"strings"
-
-	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/load"
-	"github.com/shirou/gopsutil/v4/mem"
-	"github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/process"
 	"github.com/shirou/gopsutil/v4/sensors"
 )
 
-// Collector keeps the previous IO/network counter snapshot so it can derive
-// per-second rates between samples (gopsutil only exposes cumulative totals).
-type Collector struct {
-	lastSampleAt time.Time
+// identityInterval is how often slow-changing facts (OS, hypervisor) are
+// re-read. Some need external commands, too heavy for every report.
+const identityInterval = 5 * time.Minute
 
+// Collector samples the host. Collect keeps the previous counters to derive
+// rates, so only one goroutine may call it; Run and Host are safe alongside.
+type Collector struct {
+	opts  Options
+	cards []gpuCard
+
+	mu   sync.Mutex // guards host and smi
+	host HostInfo
+	smi  []nvidiaRow
+
+	lastAt        time.Time
 	lastDiskRead  uint64
 	lastDiskWrite uint64
-	lastNetSent   uint64
-	lastNetRecv   uint64
 
-	cpuModel     string
-	cpuCores     int
-	gpus         []GPU
-	agentVersion string
+	disks   *diskProbe
+	cgroup  cgroupCPU
+	nics    nicMeter
+	traffic *trafficMeter // nil unless totals restart monthly
 }
 
-// SetAgentVersion stamps the binary's build version onto every Host() snapshot
-// so the master can show fleet-wide version drift and decide whether to push
-// a self-update directive.
-func (c *Collector) SetAgentVersion(v string) { c.agentVersion = v }
-
-func New() *Collector {
-	c := &Collector{}
-	if infos, err := cpu.Info(); err == nil && len(infos) > 0 {
-		c.cpuModel = infos[0].ModelName
+// New detects the hardware. version is this binary's build version, shown by
+// the master and used to decide on self-updates.
+func New(opts Options, version string) *Collector {
+	c := &Collector{opts: opts, cards: detectGPUs(), disks: newDiskProbe(opts)}
+	c.host.AgentVersion = version
+	c.host.TrafficResetDay = opts.TrafficResetDay
+	c.host.IPv4, c.host.IPv6 = opts.IPv4, opts.IPv6
+	for _, card := range c.cards {
+		c.host.GPUs = append(c.host.GPUs, GPU{Name: card.name})
 	}
-	if n, err := cpu.Counts(true); err == nil {
-		c.cpuCores = n
+	c.refreshIdentity()
+	if opts.TrafficResetDay > 0 {
+		c.traffic = openTrafficMeter(filepath.Join(opts.StateDir, "traffic.json"),
+			opts.TrafficResetDay, c.host.BootTime, time.Now())
 	}
-	c.gpus = detectGPUs()
 	return c
 }
 
-// Host returns the slow-changing machine information.
-func (c *Collector) Host() HostInfo {
-	hi := HostInfo{
-		OS:           "unknown",
-		CPUModel:     c.cpuModel,
-		CPUCores:     c.cpuCores,
-		GPUs:         c.gpus,
-		AgentVersion: c.agentVersion,
+// Run keeps the slow-changing facts fresh until ctx ends.
+func (c *Collector) Run(ctx context.Context) {
+	go c.watchIP(ctx, ipv4)
+	go c.watchIP(ctx, ipv6)
+	if c.opts.GPU && hasNvidia(c.cards) {
+		go c.watchNvidia(ctx)
 	}
+	for sleep(ctx, identityInterval) {
+		c.refreshIdentity()
+	}
+}
 
-	if info, err := host.Info(); err == nil {
-		hi.Hostname = info.Hostname
-		hi.OS = info.OS
-		hi.Platform = info.Platform
-		hi.PlatformVer = info.PlatformVersion
-		hi.KernelArch = info.KernelArch
-		hi.BootTime = info.BootTime
-		// host.Info already probes virtualization on Linux (systemd-detect-virt
-		// / dmi vendor / cgroup markers). Empty string == bare metal; anything
-		// else is a hypervisor name like "kvm", "vmware", "xen", "docker", "lxc".
-		hi.Virtualization, hi.VirtRole = detectVirtLinux(info.VirtualizationSystem, info.VirtualizationRole)
+// Close saves state that must survive a restart.
+func (c *Collector) Close() {
+	if c.traffic != nil {
+		c.traffic.save(time.Now())
 	}
-	if vm, err := mem.VirtualMemory(); err == nil {
-		hi.MemTotal = vm.Total
+}
+
+// Host returns the latest machine information. Capacities are zero until the
+// first Collect.
+func (c *Collector) Host() HostInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.host
+}
+
+func (c *Collector) refreshIdentity() {
+	hostname, _ := os.Hostname()
+	info, err := host.Info()
+	if err != nil {
+		log.Printf("[collector] host info: %v", err)
+		info = &host.InfoStat{}
 	}
-	if sm, err := mem.SwapMemory(); err == nil {
-		hi.SwapTotal = sm.Total
+	cpu, name, virt := identifyCPU(), osName(info), virtualization()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h := &c.host
+	h.Hostname = hostname
+	h.CPUModel = truncateUTF8(cpu.model, maxTextBytes)
+	h.CPUCores, h.CPUPhysicalCores = cpu.logical, cpu.physical
+	h.Virtualization = virt
+	if err == nil {
+		h.OS = info.OS
+		h.OSName = truncateUTF8(name, maxTextBytes)
+		h.Platform = info.Platform
+		h.PlatformVer = info.PlatformVersion
+		h.KernelVersion = truncateUTF8(info.KernelVersion, maxTextBytes)
+		h.KernelArch = info.KernelArch
+		h.BootTime = info.BootTime
 	}
-	if space, ok := localDiskSpace(); ok {
-		hi.DiskTotal = space.total
-	}
-	return hi
 }
 
 // Collect takes one live sample. The first call after start produces zero
@@ -88,64 +118,53 @@ func (c *Collector) Host() HostInfo {
 func (c *Collector) Collect(ctx context.Context) Metrics {
 	now := time.Now()
 	var elapsed float64
-	if !c.lastSampleAt.IsZero() {
-		elapsed = now.Sub(c.lastSampleAt).Seconds()
+	if !c.lastAt.IsZero() {
+		elapsed = now.Sub(c.lastAt).Seconds()
 	}
+	c.lastAt = now
 
 	var m Metrics
+	m.Uptime = uptimeSeconds()
+	m.CPUUsage = round2(c.cpuUsage(ctx, now))
+	// One unreadable sensor is an error beside the values of all the others.
+	temps, _ := sensors.TemperaturesWithContext(ctx)
+	m.CPUTemp = cpuTemp(temps)
+	m.GPUs = c.gpuStats()
 
-	if up, err := host.Uptime(); err == nil {
-		m.Uptime = up
-	}
+	ram, swap := readMemory(c.opts)
+	m.MemUsed = ram.used
+	m.MemPercent = ram.percent()
+	m.SwapUsed = swap.used
 
-	// CPU — short blocking sample gives an accurate instantaneous percent.
-	if pcts, err := cpu.PercentWithContext(ctx, 300*time.Millisecond, false); err == nil && len(pcts) > 0 {
-		m.CPUUsage = round2(pcts[0])
-	}
+	space := c.disks.measure()
+	m.DiskUsed = space.used
+	m.DiskPercent = space.usedPercent()
 
-	m.CPUTemp = readCPUTemp(ctx)
+	c.mu.Lock()
+	c.host.MemTotal, c.host.SwapTotal, c.host.DiskTotal = ram.total, swap.total, space.total
+	c.mu.Unlock()
 
-	if vm, err := mem.VirtualMemory(); err == nil {
-		m.MemUsed = vm.Used
-		m.MemPercent = round2(vm.UsedPercent)
-	}
-	if sm, err := mem.SwapMemory(); err == nil {
-		m.SwapUsed = sm.Used
-	}
-
-	if space, ok := localDiskSpace(); ok {
-		m.DiskUsed = space.used
-		m.DiskPercent = space.usedPercent()
-	}
-
-	// Disk IO — sum across physical devices.
-	if counters, err := disk.IOCounters(); err == nil {
-		var read, write uint64
+	if counters, err := disk.IOCountersWithContext(ctx, wholeDisks()...); err == nil {
 		for _, v := range counters {
-			read += v.ReadBytes
-			write += v.WriteBytes
+			m.DiskReadBytes += v.ReadBytes
+			m.DiskWriteBytes += v.WriteBytes
 		}
-		m.DiskReadBytes = read
-		m.DiskWriteBytes = write
-		if elapsed > 0 {
-			m.DiskReadSpeed = perSec(read, c.lastDiskRead, elapsed)
-			m.DiskWriteSpeed = perSec(write, c.lastDiskWrite, elapsed)
-		}
-		c.lastDiskRead = read
-		c.lastDiskWrite = write
+		m.DiskReadSpeed = perSec(m.DiskReadBytes, c.lastDiskRead, elapsed)
+		m.DiskWriteSpeed = perSec(m.DiskWriteBytes, c.lastDiskWrite, elapsed)
+		c.lastDiskRead, c.lastDiskWrite = m.DiskReadBytes, m.DiskWriteBytes
 	}
 
-	// Network — physical NICs only (see pickNICs); summing every interface
-	// multiply-counts container/bridge/tunnel traffic.
-	if sent, recv, ok := netTotals(); ok {
-		m.NetSent = sent
-		m.NetRecv = recv
-		if elapsed > 0 {
-			m.NetUpSpeed = perSec(sent, c.lastNetSent, elapsed)
-			m.NetDownSpeed = perSec(recv, c.lastNetRecv, elapsed)
+	if nics := c.opts.nicCounters(); nics != nil {
+		for _, n := range nics {
+			m.NetSent += n.Sent
+			m.NetRecv += n.Recv
 		}
-		c.lastNetSent = sent
-		c.lastNetRecv = recv
+		sent, recv := c.nics.advance(nics, now)
+		m.NetUpSpeed = perSec(sent, 0, elapsed)
+		m.NetDownSpeed = perSec(recv, 0, elapsed)
+		if c.traffic != nil {
+			m.NetSent, m.NetRecv = c.traffic.advance(nics, now)
+		}
 	}
 
 	if avg, err := load.Avg(); err == nil {
@@ -153,15 +172,10 @@ func (c *Collector) Collect(ctx context.Context) Metrics {
 		m.Load5 = round2(avg.Load5)
 		m.Load15 = round2(avg.Load15)
 	}
-
-	if conns, err := net.Connections("tcp"); err == nil {
-		m.TCPConns = len(conns)
-	}
+	m.TCPConns, m.UDPConns = countConnections()
 	if procs, err := process.PidsWithContext(ctx); err == nil {
 		m.Procs = len(procs)
 	}
-
-	c.lastSampleAt = now
 	return m
 }
 
@@ -178,60 +192,30 @@ func round2(f float64) float64 {
 	return float64(int64(f*100+0.5)) / 100
 }
 
-// readCPUTemp picks the best CPU-package temperature from the platform's
-// available sensors and returns °C (0 when nothing usable is exposed — most
-// cloud VMs, containers, or Windows without WMI perms). Preference order:
-//
-//  1. Intel coretemp / AMD k10temp package sensor.
-//  2. Any Intel core sensor (max across cores as a proxy for package).
-//  3. ARM cpu_thermal / SoC thermal zone.
-//  4. Anything with "cpu" in the sensor key.
-//  5. ACPI thermal zone (acpitz) as a last resort.
-func readCPUTemp(ctx context.Context) float64 {
-	temps, err := sensors.TemperaturesWithContext(ctx)
-	if err != nil || len(temps) == 0 {
-		return 0
-	}
-	var pkg, coreMax, cpuAny, socThermal, acpi float64
-	for _, s := range temps {
-		if s.Temperature <= 0 || s.Temperature > 200 {
-			continue
-		}
-		key := strings.ToLower(s.SensorKey)
-		switch {
-		case strings.Contains(key, "package") && (strings.Contains(key, "coretemp") || strings.Contains(key, "k10temp")):
-			if s.Temperature > pkg {
-				pkg = s.Temperature
-			}
-		case strings.HasPrefix(key, "coretemp_core") || strings.Contains(key, "core "):
-			if s.Temperature > coreMax {
-				coreMax = s.Temperature
-			}
-		case strings.Contains(key, "cpu_thermal") || strings.Contains(key, "soc_thermal"):
-			if s.Temperature > socThermal {
-				socThermal = s.Temperature
-			}
-		case strings.Contains(key, "cpu"):
-			if s.Temperature > cpuAny {
-				cpuAny = s.Temperature
-			}
-		case strings.Contains(key, "acpitz") || strings.Contains(key, "thermal_zone"):
-			if s.Temperature > acpi {
-				acpi = s.Temperature
+// cpuSensors are the sensors that stand for the CPU, best first. Tctl comes after
+// Tdie because some Ryzens add an offset to it.
+var cpuSensors = []*regexp.Regexp{
+	regexp.MustCompile(`^(coretemp_package|k10temp_tdie|zenpower_tdie)`),
+	regexp.MustCompile(`^(k10temp|k10temp_tctl|zenpower_tctl)$`),
+	regexp.MustCompile(`^coretemp_core|core `),
+	regexp.MustCompile(`cpu_thermal|soc_thermal`),
+	regexp.MustCompile(`cpu`),
+	regexp.MustCompile(`acpitz|thermal_zone`),
+}
+
+// cpuTemp returns the CPU temperature in °C, 0 when nothing usable is exposed —
+// most cloud VMs, containers, or Windows without WMI perms.
+func cpuTemp(temps []sensors.TemperatureStat) float64 {
+	for _, sensor := range cpuSensors {
+		var hottest float64
+		for _, t := range temps {
+			if t.Temperature <= 200 && sensor.MatchString(strings.ToLower(t.SensorKey)) {
+				hottest = max(hottest, t.Temperature)
 			}
 		}
-	}
-	switch {
-	case pkg > 0:
-		return round2(pkg)
-	case coreMax > 0:
-		return round2(coreMax)
-	case socThermal > 0:
-		return round2(socThermal)
-	case cpuAny > 0:
-		return round2(cpuAny)
-	case acpi > 0:
-		return round2(acpi)
+		if hottest > 0 {
+			return round2(hottest)
+		}
 	}
 	return 0
 }

@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -54,6 +56,8 @@ type Config struct {
 	// MasterCAPEM is an inline PEM blob (useful for systemd EnvironmentFile or
 	// the install one-liner). Takes precedence over MasterCA when both set.
 	MasterCAPEM string `json:"master_ca_pem"`
+
+	Detect
 }
 
 func defaultConfig() Config {
@@ -63,7 +67,18 @@ func defaultConfig() Config {
 		Transport: "ws",
 		Interval:  3,
 		Insecure:  false,
+		Detect:    Detect{GPU: true},
 	}
+}
+
+// binDir is the directory of the running binary: the install directory, which
+// stays writable under the hardened service and survives self-updates.
+func binDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "."
+	}
+	return filepath.Dir(exe)
 }
 
 func LoadConfig() Config {
@@ -73,9 +88,14 @@ func LoadConfig() Config {
 	path := os.Getenv("WOLF_CONFIG")
 	if path == "" {
 		path = "config.json"
+		if _, err := os.Stat(path); err != nil {
+			path = filepath.Join(binDir(), "config.json")
+		}
 	}
 	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &cfg)
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			log.Printf("%s: %v", path, err)
+		}
 	}
 
 	// 2) environment
@@ -102,6 +122,10 @@ func LoadConfig() Config {
 	if v := os.Getenv("WOLF_MASTER_CA_PEM"); v != "" {
 		cfg.MasterCAPEM = v
 	}
+	detect := cfg.Detect.options()
+	for _, o := range detect {
+		o.fromEnv()
+	}
 
 	// 3) flags (highest priority). `-e`/`-t` are Komari-compatible aliases for
 	// `-master`/`-token` so the same one-click install command shape works.
@@ -116,6 +140,9 @@ func LoadConfig() Config {
 	insecure := flag.Bool("insecure", cfg.Insecure, "skip TLS verification (NOT RECOMMENDED — use -master-ca to pin a private CA)")
 	masterCA := flag.String("master-ca", cfg.MasterCA, "path to PEM with master CA / self-signed cert (preferred over -insecure)")
 	showVersion := flag.Bool("version", false, "print build version and exit")
+	for _, o := range detect {
+		o.addFlag(flag.CommandLine)
+	}
 	flag.Parse()
 
 	if *showVersion {

@@ -14,7 +14,14 @@ func rootPath() string {
 }
 
 // localDisk keeps block-device filesystems; network shares and pseudo
-// filesystems have no /dev source.
+// filesystems have no /dev source. A loop device is a file on another disk,
+// and /dev/fuse only backs real storage as Android's /sdcard.
 func localDisk(p disk.PartitionStat) bool {
+	switch {
+	case p.Device == "/dev/fuse":
+		return p.Mountpoint == "/sdcard"
+	case strings.HasPrefix(p.Device, "/dev/loop"):
+		return false
+	}
 	return strings.HasPrefix(p.Device, "/dev/")
 }

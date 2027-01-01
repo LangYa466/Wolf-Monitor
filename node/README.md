@@ -9,14 +9,20 @@ masters sitting behind a proxy that can't carry WebSockets). Inspired by
 
 | Group   | Fields |
 |---------|--------|
-| CPU     | overall usage %, model, core count |
-| Memory  | total / used / used %, swap total / used |
-| Disk    | root usage total / used / used %, **IO read & write** bytes + per-second speed |
-| Network | total sent / recv bytes, up / down speed |
-| System  | uptime, load average (Linux), TCP connection count, process count |
+| CPU     | usage % averaged between reports, temperature, model, physical / logical cores |
+| GPU     | model, usage %, temperature (NVIDIA through `nvidia-smi`, AMD through sysfs) |
+| Memory  | total / used / used % (cache and buffers count as free, like htop), swap total / used |
+| Disk    | total / used / used % of every local disk, **IO read & write** bytes + per-second speed |
+| Network | total sent / recv bytes and up / down speed of the physical interfaces |
+| System  | OS name (also Proxmox VE, Synology, fnOS, Android), kernel, virtualization, public IPv4 / IPv6, uptime, load average (Linux), TCP / UDP connection count, process count |
 
 Per-second rates (disk IO, network) are derived on the node from the delta
 between two cumulative samples.
+
+Each disk counts once however often it is mounted: ZFS datasets are added up per
+pool, and a btrfs subvolume with a qgroup limit reports that limit. The public
+addresses come from an external echo service, asked every 30 minutes, and only
+signed-in admins can see them.
 
 ## One-click install
 
@@ -82,6 +88,43 @@ WOLF_CONFIG=/etc/wolf.json ./wolf-node
 | transport | `-transport` | `WOLF_TRANSPORT` | `ws` | `ws` or `http`. Use `http` when the master sits behind a proxy that can't carry WebSockets. |
 | interval | `-interval` | `WOLF_INTERVAL` | `3` | seconds between reports |
 | insecure | `-insecure` | `WOLF_INSECURE` | `false` | skip TLS verification |
+
+### Detection options
+
+Everything is detected automatically. These options override that; their names
+match komari-agent. Each one is a flag, an env var (`-month-rotate` →
+`WOLF_MONTH_ROTATE`) and a `config.json` key (`month_rotate`).
+
+On an installed node, put them in `config.json` next to the binary
+(`/opt/wolf/config.json`, on Windows `%ProgramData%\wolf\config.json`) and restart
+the service. Self-updates rewrite the service file but leave that file alone.
+
+```json
+{ "month_rotate": 1, "exclude_nics": "eth1" }
+```
+
+| Flag | Effect |
+|------|--------|
+| `-include-nics`, `-exclude-nics` | Network interfaces to count, comma-separated, `*` wildcard. An include list replaces the automatic choice. |
+| `-month-rotate` | Restart the traffic totals on this day of every month (1–31). |
+| `-include-mountpoint` | Count only these mount points, semicolon-separated. |
+| `-zfs-pools` | Count these pools with `zpool list` (raw size, including parity). `*` for all. |
+| `-disk-total` | Report this size (`20G`) and scan files for the used space, for containers whose filesystem reports the whole host disk. |
+| `-disable-btrfs-quota` | Ignore btrfs qgroup limits. |
+| `-memory-include-cache` | Count cache and buffers as used. |
+| `-cgroup-cpu`, `-cgroup-memory` | Measure against the container's limits. |
+| `-gpu=false` | Stop sampling GPU usage and temperature. |
+| `-custom-ipv4`, `-custom-ipv6` | Report these addresses instead of looking them up. |
+| `-get-ip-addr-from-nic` | Read the addresses from the network interfaces. |
+
+The hardened service can only scan files it may read. For `-disk-total`, let it
+see everything with a drop-in (`systemctl edit wolf-node`):
+
+```ini
+[Service]
+ProtectHome=read-only
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+```
 
 ## Latency monitoring
 

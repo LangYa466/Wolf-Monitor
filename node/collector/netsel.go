@@ -2,7 +2,9 @@ package collector
 
 import (
 	"os"
+	"path"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/shirou/gopsutil/v4/net"
@@ -75,26 +77,42 @@ func pickNICs(names []string, virtualFn func(string) (virtual, known bool)) []st
 	}
 }
 
-// netTotals returns cumulative bytes sent/received over the selected
-// interfaces. ok=false when counters are unavailable.
-func netTotals() (sent, recv uint64, ok bool) {
+// selectNICs applies the operator's lists to the automatic choice. An include
+// list replaces that choice, so it can also name virtual interfaces.
+func (o Options) selectNICs(names []string, virtualFn func(string) (virtual, known bool)) []string {
+	picked := slices.Clone(names)
+	if len(o.IncludeNICs) > 0 {
+		picked = slices.DeleteFunc(picked, func(n string) bool { return !matchAny(o.IncludeNICs, n) })
+	} else {
+		picked = slices.Clone(pickNICs(picked, virtualFn))
+	}
+	return slices.DeleteFunc(picked, func(n string) bool { return matchAny(o.ExcludeNICs, n) })
+}
+
+func matchAny(patterns []string, name string) bool {
+	return slices.ContainsFunc(patterns, func(p string) bool {
+		ok, _ := path.Match(p, name)
+		return ok
+	})
+}
+
+// nicCounters returns the cumulative bytes of every interface that counts, nil
+// when counters are unavailable.
+func (o Options) nicCounters() map[string]nicBytes {
 	stats, err := net.IOCounters(true)
 	if err != nil || len(stats) == 0 {
-		return 0, 0, false
+		return nil
 	}
 	names := make([]string, len(stats))
 	for i, s := range stats {
 		names[i] = s.Name
 	}
-	use := make(map[string]struct{}, len(stats))
-	for _, n := range pickNICs(names, sysfsVirtual) {
-		use[n] = struct{}{}
-	}
+	use := o.selectNICs(names, sysfsVirtual)
+	nics := make(map[string]nicBytes, len(use))
 	for _, s := range stats {
-		if _, picked := use[s.Name]; picked {
-			sent += s.BytesSent
-			recv += s.BytesRecv
+		if slices.Contains(use, s.Name) {
+			nics[s.Name] = nicBytes{Sent: s.BytesSent, Recv: s.BytesRecv}
 		}
 	}
-	return sent, recv, true
+	return nics
 }

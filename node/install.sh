@@ -182,6 +182,33 @@ ARGS="-e ${ENDPOINT} -t ${TOKEN} -transport ${TRANSPORT} -interval ${INTERVAL}"
 
 # ── install as a service ────────────────────────────────────────────────────
 if [ "$OS" = "linux" ] && command -v systemctl >/dev/null 2>&1; then
+  # nvidia-smi and zpool need device nodes that a private /dev hides. Open only
+  # those, and only on hosts that have them.
+  DEVICE_RULES=""
+  if [ -e /dev/nvidiactl ]; then
+    DEVICE_RULES="${DEVICE_RULES}
+DeviceAllow=char-nvidia* rw"
+  fi
+  if [ -e /dev/zfs ]; then
+    DEVICE_RULES="${DEVICE_RULES}
+DeviceAllow=/dev/zfs rw"
+  fi
+  if [ -n "$DEVICE_RULES" ]; then
+    DEVICE_RULES="DevicePolicy=closed${DEVICE_RULES}"
+  else
+    DEVICE_RULES="PrivateDevices=true"
+  fi
+
+  # A /home on its own disk is storage to measure, so it has to stay visible.
+  # Without capabilities the service still cannot open users' directories.
+  # Read the mount table instead of using df, which hangs on a dead share.
+  HOME_RULES="ProtectHome=true"
+  if awk '$2 == "/" {root = $1}
+          $2 == "/home" && ($1 ~ /^\/dev\// || $3 == "zfs") {home = $1}
+          END {exit !(home != "" && home != root)}' /proc/mounts; then
+    HOME_RULES="InaccessiblePaths=-/root -/run/user"
+  fi
+
   cat > "/etc/systemd/system/${SERVICE}.service" <<EOF
 [Unit]
 Description=wolf node (探针)
@@ -209,9 +236,9 @@ User=root
 # (supply-chain, dep CVE, etc.) without breaking metric collection.
 NoNewPrivileges=true
 PrivateTmp=true
-PrivateDevices=true
+${DEVICE_RULES}
 ProtectSystem=strict
-ProtectHome=true
+${HOME_RULES}
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true

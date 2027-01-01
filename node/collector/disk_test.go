@@ -1,70 +1,41 @@
 package collector
 
-import (
-	"reflect"
-	"strings"
-	"testing"
+import "testing"
 
-	"github.com/shirou/gopsutil/v4/disk"
-)
-
-func TestLocalDisks(t *testing.T) {
-	devLocal := func(p disk.PartitionStat) bool { return strings.HasPrefix(p.Device, "/dev/") }
-	part := func(dev, mp, fs string) disk.PartitionStat {
-		return disk.PartitionStat{Device: dev, Mountpoint: mp, Fstype: fs}
-	}
-
+func TestSameMount(t *testing.T) {
 	cases := []struct {
-		name  string
-		parts []disk.PartitionStat
-		root  string
-		want  []string
+		a, b string
+		want bool
 	}{
-		{
-			"data disk beside root counts; bind mount and snap image do not",
-			[]disk.PartitionStat{
-				part("/dev/vda1", "/", "ext4"),
-				part("/dev/vdb", "/data", "ext4"),
-				part("/dev/vdb", "/srv/data", "ext4"),
-				part("/dev/loop0", "/snap/core/1", "squashfs"),
-				part("server:/export", "/mnt/nfs", "nfs4"),
-			},
-			"/", []string{"/", "/data"},
-		},
-		{
-			"zfs root is kept even though it has no /dev device",
-			[]disk.PartitionStat{
-				part("rpool/ROOT/debian", "/", "zfs"),
-				part("/dev/sda1", "/boot/efi", "vfat"),
-			},
-			"/", []string{"/", "/boot/efi"},
-		},
-		{
-			"apfs volumes of one container count once",
-			[]disk.PartitionStat{
-				part("/dev/disk3s1s1", "/", "apfs"),
-				part("/dev/disk3s5", "/System/Volumes/Data", "apfs"),
-				part("/dev/disk3s6", "/System/Volumes/VM", "apfs"),
-				part("/dev/disk5s1", "/Volumes/External", "apfs"),
-			},
-			"/", []string{"/", "/Volumes/External"},
-		},
-		{
-			"windows drive letter matches root with trailing separator",
-			[]disk.PartitionStat{
-				part("C:", "C:", "NTFS"),
-				part("D:", "D:", "NTFS"),
-			},
-			`C:\`, []string{"C:", "D:"},
-		},
+		{"/", "/", true},
+		{"C:", `C:\`, true},
+		{"D:", `C:\`, false},
+		{"/data", "/", false},
 	}
 	for _, c := range cases {
-		local := devLocal
-		if strings.HasSuffix(c.root, `\`) {
-			local = func(disk.PartitionStat) bool { return true }
+		if got := sameMount(c.a, c.b); got != c.want {
+			t.Errorf("sameMount(%q, %q) = %v", c.a, c.b, got)
 		}
-		if got := localDisks(c.parts, c.root, local); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+	}
+}
+
+func TestParseSize(t *testing.T) {
+	good := map[string]uint64{
+		"1073741824": 1 << 30,
+		"1G":         1 << 30,
+		"1.5GiB":     3 << 29,
+		" 512 mb ":   512 << 20,
+		"2T":         2 << 40,
+		"100B":       100,
+	}
+	for in, want := range good {
+		if got, err := ParseSize(in); err != nil || got != want {
+			t.Errorf("ParseSize(%q) = %d, %v, want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "G", "-1G", "0", "abc", "NaN", "Inf", "1e30T"} {
+		if got, err := ParseSize(in); err == nil {
+			t.Errorf("ParseSize(%q) = %d, want an error", in, got)
 		}
 	}
 }
