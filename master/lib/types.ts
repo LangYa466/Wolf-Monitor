@@ -162,11 +162,10 @@ export interface NodeView {
   id: string; // hostname (internal identity, used for history/admin ops)
   opaqueId: string; // format-preserving-encrypted seq — the URL id
   name: string | null; // admin display name (falls back to hostname)
-  host: HostInfo;
+  host: Omit<HostInfo, "ipv4" | "ipv6">; // addresses never leave the master
   metrics: Metrics;
   lastSeen: number; // unix millis (server time)
   online: boolean;
-  ip: string | null;
   country: string | null; // ISO 3166-1 alpha-2 (lowercase), for flagcdn
   sortOrder: number;
 }

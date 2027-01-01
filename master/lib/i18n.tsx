@@ -29,8 +29,8 @@ const zhHant: Dict = {
   updatedEvery: "每 {n}s 更新",
 
   // overview header / traffic
-  publicBadge: "訪客視圖 · 已隱藏 IP",
-  publicTitle: "訪客視圖 · 已隱藏 IP 等敏感信息",
+  publicBadge: "訪客視圖 · 已隱藏敏感資訊",
+  publicTitle: "訪客視圖 · 已隱藏 CPU 溫度、延遲等敏感資訊",
   totalUp: "總上傳",
   totalDown: "總下載",
   upRate: "上行速率",
@@ -117,7 +117,7 @@ const zhHant: Dict = {
   guestLocked: "訪客不可查看",
   guestModalTitle: "以訪客身份繼續？",
   guestModalDesc:
-    "目前未登入。訪客可查看基本狀態，但 IP、CPU 溫度、延遲等敏感資訊會被隱藏。管理者請登入以檢視完整資料。",
+    "目前未登入。訪客可查看基本狀態，但 CPU 溫度、延遲等敏感資訊會被隱藏。管理者請登入以檢視完整資料。",
   guestModalContinue: "以訪客繼續",
   guestModalLogin: "登入",
   cnAutoProxyHint: "已偵測到中國大陸節點，自動使用 {proxy} 鏡像下載 install 腳本與 wolf-node 二進制。",
@@ -272,8 +272,8 @@ const en: Dict = {
   currentTime: "Current time",
   updatedEvery: "Updated every {n}s",
 
-  publicBadge: "Public · IP hidden",
-  publicTitle: "Guest view · sensitive info such as IP is hidden",
+  publicBadge: "Public · sensitive info hidden",
+  publicTitle: "Guest view · sensitive info such as CPU temperature and latency is hidden",
   totalUp: "Total up",
   totalDown: "Total down",
   upRate: "Up rate",
@@ -354,7 +354,7 @@ const en: Dict = {
   guestLocked: "Guests can't view this range",
   guestModalTitle: "Continue as guest?",
   guestModalDesc:
-    "You're not logged in. Guests see basic status only — IPs, CPU temperature, and latency stay hidden. Sign in for the full dashboard.",
+    "You're not logged in. Guests see basic status only — CPU temperature and latency stay hidden. Sign in for the full dashboard.",
   guestModalContinue: "Continue as guest",
   guestModalLogin: "Log in",
   cnAutoProxyHint: "Mainland-China node detected — auto-routing install through {proxy}.",

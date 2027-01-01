@@ -21,8 +21,8 @@ between two cumulative samples.
 
 Each disk counts once however often it is mounted: ZFS datasets are added up per
 pool, and a btrfs subvolume with a qgroup limit reports that limit. The public
-addresses come from an external echo service, asked every 30 minutes, and only
-signed-in admins can see them.
+addresses come from an external echo service, asked every 30 minutes. The master
+stores them but never sends them to the browser.
 
 ## One-click install
 

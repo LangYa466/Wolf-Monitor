@@ -435,16 +435,10 @@ export default function ServerDetail({
             <Field label={t("lastReport")} className="col-span-2">
               <span suppressHydrationWarning>{datetime(node.lastSeen)}</span>
             </Field>
-            {/* Guests never receive these. */}
+            {/* Guests never receive this. */}
             {host.kernelVersion && (
               <Field label={t("kernel")} className="col-span-2">
                 {host.kernelVersion}
-              </Field>
-            )}
-            {host.ipv4 && <Field label="IPv4">{host.ipv4}</Field>}
-            {host.ipv6 && (
-              <Field label="IPv6" className="col-span-2">
-                {host.ipv6}
               </Field>
             )}
           </dl>

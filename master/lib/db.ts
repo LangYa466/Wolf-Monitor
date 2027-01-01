@@ -449,8 +449,8 @@ export async function isPublicDashboard(): Promise<boolean> {
   return (await getSetting<boolean>(PUBLIC_DASHBOARD_KEY)) === true;
 }
 
-// Public dashboard exposure: hide IP, latency (admin-only on the route side),
-// and the host's machine name (some operators run probes with hostnames that
+// Public dashboard exposure: hide latency (admin-only on the route side) and
+// the host's machine name (some operators run probes with hostnames that
 // leak project/customer identifiers). All other host facts (CPU model,
 // memory/disk totals, uptime, boot time) and live metrics pass through.
 export function publicNodes(nodes: NodeView[]): NodeView[] {
@@ -460,17 +460,10 @@ export function publicNodes(nodes: NodeView[]): NodeView[] {
         id: n.opaqueId, // url identity stays opaque
         opaqueId: n.opaqueId,
         name: n.name, // admin-set display name (intentional)
-        // Addresses and the exact kernel tell an attacker where and what to
-        // probe, so they stay admin-only like the IP below.
-        host: {
-          ...n.host,
-          hostname: "",
-          ipv4: undefined,
-          ipv6: undefined,
-          kernelVersion: undefined,
-        },
+        // The exact kernel tells an attacker what to probe: admin-only.
+        host: { ...n.host, hostname: "", kernelVersion: undefined },
         // Strip temperatures — thermal readings expose bare-metal vs cloud-VM
-        // status and can leak workload signals; treated like IP: admin-only.
+        // status and can leak workload signals: admin-only.
         metrics: {
           ...n.metrics,
           cpuTemp: 0,
@@ -478,7 +471,6 @@ export function publicNodes(nodes: NodeView[]): NodeView[] {
         },
         lastSeen: n.lastSeen,
         online: n.online,
-        ip: null,
         country: n.country,
         sortOrder: n.sortOrder,
       }) as NodeView,
@@ -606,7 +598,7 @@ function gpuSummary(gpus: GpuStat[] = []): { usage: number; temp: number } {
 export async function saveReport(
   report: Report,
   opts: { ip?: string | null; country?: string | null; id?: string } = {}
-): Promise<NodeView> {
+): Promise<void> {
   await ensureSchema();
   const pool = getPool();
   const safeHost = sanitizeHost(report.host);
@@ -648,13 +640,7 @@ export async function saveReport(
          > COALESCE((nodes.host->>'bootTime')::bigint, 0) + 30
      AND COALESCE((nodes.host->>'trafficResetDay')::int, 0) = 0
      AND NOT ${MONTHLY})`;
-  const { rows } = await pool.query<{
-    sort_order: number;
-    country: string | null;
-    ip: string | null;
-    seq: string;
-    name: string | null;
-  }>(
+  await pool.query(
     `INSERT INTO nodes (id, host, metrics, last_seen, updated_at, ip, country, sort_order,
                         net_sent_last, net_recv_last)
      VALUES ($1, $2, $3, $4, now(), $5, $6,
@@ -682,8 +668,7 @@ export async function saveReport(
            updated_at = now(),
            ip = COALESCE($5, nodes.ip),
            country = CASE WHEN nodes.country_manual THEN nodes.country
-                          ELSE COALESCE($6, nodes.country) END
-     RETURNING sort_order, country, ip, seq, name`,
+                          ELSE COALESCE($6, nodes.country) END`,
     [id, hostJson, metricsJson, now, ip, country, counter(safeMetrics.netSent), counter(safeMetrics.netRecv)]
   );
 
@@ -732,35 +717,24 @@ export async function saveReport(
      ON CONFLICT (node_id) DO NOTHING`,
     [id],
   );
-
-  return {
-    id,
-    opaqueId: await encodeNodeId(Number(rows[0]?.seq ?? 0)),
-    name: rows[0]?.name ?? null,
-    host: safeHost,
-    metrics: safeMetrics,
-    lastSeen: now,
-    online: true,
-    ip: rows[0]?.ip ?? ip,
-    country: rows[0]?.country ?? country,
-    sortOrder: rows[0]?.sort_order ?? 0,
-  };
 }
 
+// Everything here reaches the browser, so addresses are dropped in the query:
+// nobody receives them, signed in or not.
 export async function listNodes(): Promise<NodeView[]> {
   await ensureSchema();
   const { rows } = await getPool().query<{
     id: string;
-    host: HostInfo;
+    host: NodeView["host"];
     metrics: Metrics;
     last_seen: string;
-    ip: string | null;
     country: string | null;
     sort_order: number;
     seq: string;
     name: string | null;
   }>(
-    `SELECT id, host, metrics, last_seen, ip, country, sort_order, seq, name
+    `SELECT id, host - '{ipv4,ipv6}'::text[] AS host, metrics, last_seen, country,
+            sort_order, seq, name
        FROM nodes ORDER BY sort_order ASC, id ASC`
   );
 
@@ -774,7 +748,6 @@ export async function listNodes(): Promise<NodeView[]> {
       metrics: r.metrics,
       lastSeen: Number(r.last_seen),
       online: now - Number(r.last_seen) < OFFLINE_AFTER_MS,
-      ip: r.ip,
       country: r.country ? r.country.toLowerCase() : null,
       sortOrder: r.sort_order,
     }))

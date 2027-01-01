@@ -199,7 +199,7 @@ export async function POST(req: NextRequest) {
     ) {
       country = await resolveCountry(ip);
     }
-    const node = await saveReport(body, { ip, country, id: nodeId });
+    await saveReport(body, { ip, country, id: nodeId });
     // Drive alert/offline evaluation off node traffic (throttled), so alerts
     // work even when no external cron is configured. Runs after the response
     // via waitUntil, so it never delays the node.
@@ -210,7 +210,7 @@ export async function POST(req: NextRequest) {
         console.error("maybeEvaluate failed:", safeErr(err));
       }
     });
-    return NextResponse.json({ ok: true, id: node.id });
+    return NextResponse.json({ ok: true, id: nodeId });
   } catch (err) {
     console.error("saveReport failed:", safeErr(err));
     return NextResponse.json({ error: "storage error" }, { status: 500 });

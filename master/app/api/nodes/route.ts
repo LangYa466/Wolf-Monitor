@@ -7,7 +7,7 @@ import { logError } from "@/lib/log";
 
 // Polled by the dashboard for live updates.
 // Signed-in admins get the full payload; if the public dashboard is enabled,
-// guests get a sanitized payload (IP stripped); otherwise 401.
+// guests get a sanitized payload; otherwise 401.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
