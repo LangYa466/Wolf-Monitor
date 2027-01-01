@@ -46,6 +46,27 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@latest
           "$(go env GOPATH)/bin/govulncheck" ./...
 
+  # The collector has code of its own for each OS, so run its tests there too.
+  node-os:
+    name: node · go test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          check-latest: true
+          cache-dependency-path: node/go.sum
+      - name: vet + test
+        working-directory: node
+        run: |
+          go vet ./...
+          go test ./...
+
   master:
     name: master · Node.js build
     runs-on: ubuntu-latest
