@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { ensureSchema, getPool, resolveInternalNodeId } from "./db";
 import type { Detail, DetailPoint, DiskInfo, Metrics, NodeDetail, ProcessInfo, Volume } from "./types";
 
@@ -70,7 +71,8 @@ function num(v: unknown): number {
 
 function text(v: unknown): string {
   if (typeof v !== "string" || v.length > MAX.text) throw new TypeError("not a short text");
-  return v.replace(/[\x00-\x1f\x7f]/g, "");
+  // Postgres refuses NUL and lone surrogates in JSON.
+  return v.toWellFormed().replace(/[\x00-\x1f\x7f]/g, "");
 }
 
 // A Go node sends null for an empty list.
@@ -102,8 +104,7 @@ const volumeKey = (v: Volume) => v.mount || v.device;
 
 // saveDetail stores the latest breakdown and its history row, unless the node
 // sends them faster than it should.
-export async function saveDetail(nodeId: string, d: Detail, metrics: Metrics): Promise<void> {
-  await ensureSchema();
+export async function saveDetail(db: PoolClient, nodeId: string, d: Detail, metrics: Metrics): Promise<void> {
   const snapshot: Snapshot = {
     volumes: d.volumes,
     disks: d.disks.map(({ name, model, size }) => ({ name, model, size })),
@@ -118,7 +119,7 @@ export async function saveDetail(nodeId: string, d: Detail, metrics: Metrics): P
     io: Object.fromEntries(d.disks.map((v) => [v.name, [v.read, v.write]])),
     net: Object.fromEntries(d.nics.map((v) => [v.name, [v.sent, v.recv]])),
   };
-  await getPool().query(
+  await db.query(
     `WITH prev AS (SELECT ts FROM node_detail WHERE node_id = $1),
      latest AS (
        INSERT INTO node_detail AS d (node_id, ts, data, processes, processes_ts)

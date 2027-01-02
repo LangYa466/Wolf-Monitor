@@ -1,4 +1,4 @@
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import {
   createCipheriv,
   createDecipheriv,
@@ -574,6 +574,26 @@ export function ensureSchema(): Promise<void> {
   return globalForDb.__llSchema;
 }
 
+// transaction runs `work` on one connection. The pool may hold no other, so
+// `work` must query through it and never through getPool(). With `durable` off,
+// commits don't wait for the disk: a database crash can lose the last fraction of
+// a second, but nothing ends up half written.
+export async function transaction<T>(work: (db: PoolClient) => Promise<T>, durable = true): Promise<T> {
+  await ensureSchema();
+  const db = await getPool().connect();
+  try {
+    await db.query(durable ? "BEGIN" : "BEGIN; SET LOCAL synchronous_commit = off");
+    const result = await work(db);
+    await db.query("COMMIT");
+    return result;
+  } catch (err) {
+    await db.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    db.release();
+  }
+}
+
 // Size caps for adversarial node payloads. Anything bigger gets rejected
 // before it can bloat the row, the PK B-tree, or /api/nodes egress.
 const MAX_HOST_BYTES = 4096;
@@ -700,11 +720,10 @@ function trafficSince(prev: PreviousReport, host: HostInfo, sent: number, recv: 
 // omitted the existing values are preserved (COALESCE). New nodes get a
 // sort_order placing them at the end.
 export async function saveReport(
+  db: PoolClient,
   report: Report,
   opts: { ip?: string | null; country?: string | null; id?: string } = {}
 ): Promise<void> {
-  await ensureSchema();
-  const pool = getPool();
   const safeHost = sanitizeHost(report.host);
   const safeMetrics = sanitizeMetrics(report.metrics);
   // hostname goes into host JSONB (display only). When opts.id is set, the
@@ -746,7 +765,7 @@ export async function saveReport(
      AND NOT ${MONTHLY})`;
   const sent = counter(safeMetrics.netSent);
   const recv = counter(safeMetrics.netRecv);
-  const { rows: [prev] } = await pool.query<PreviousReport>(
+  const { rows: [prev] } = await db.query<PreviousReport>(
     `WITH prev AS (
        SELECT net_sent_last, net_recv_last,
               (host->>'bootTime')::float8 AS boot, (host->>'trafficResetDay')::int AS reset_day
@@ -786,7 +805,7 @@ export async function saveReport(
 
   const [daySent, dayRecv] = trafficSince(prev, safeHost, sent, recv);
   if (daySent + dayRecv > 0) {
-    await pool.query(
+    await db.query(
       `INSERT INTO traffic_daily AS d (node_id, day, sent, recv) VALUES ($1, $2, $3, $4)
        ON CONFLICT (node_id, day) DO UPDATE
          SET sent = d.sent + EXCLUDED.sent, recv = d.recv + EXCLUDED.recv`,
@@ -796,14 +815,14 @@ export async function saveReport(
 
   // Throttle metrics_history writes per node: at most 1 row / HISTORY_MIN_INTERVAL_MS.
   // The UPDATE acts as an atomic claim — only the caller that wins it inserts.
-  const claim = await pool.query(
+  const claim = await db.query(
     `UPDATE nodes SET last_history_ts = $2
        WHERE id = $1 AND $2 - last_history_ts >= $3`,
     [id, now, HISTORY_MIN_INTERVAL_MS],
   );
   if (claim.rowCount === 1) {
     const gpu = gpuSummary(safeMetrics.gpus);
-    await pool.query(
+    await db.query(
       `INSERT INTO metrics_history
          (node_id, ts, cpu, mem_pct, disk_pct, net_up, net_down, disk_r, disk_w,
           procs, tcp, mem_used, swap_used, cpu_temp, udp, gpu, gpu_temp, load1)
@@ -834,7 +853,7 @@ export async function saveReport(
   // First-report bootstrap: ensure an enabled offline_settings row exists so
   // a freshly-joined node gets offline notifications by default. ON CONFLICT
   // DO NOTHING preserves any operator edits made later (disable, custom grace).
-  await pool.query(
+  await db.query(
     `INSERT INTO offline_settings (node_id, enabled, grace_seconds)
      VALUES ($1, TRUE, 180)
      ON CONFLICT (node_id) DO NOTHING`,
@@ -883,11 +902,9 @@ export async function listNodes(): Promise<NodeView[]> {
 // and ping_tasks so deleted nodes can never reappear as a phantom target.
 // Runs in a transaction so a partial failure doesn't leave dangling refs.
 export async function deleteNode(id: string): Promise<void> {
-  await ensureSchema();
-  const pool = getPool();
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
+  await transaction(async (client) => {
+    // First, like reports do: both then take their locks in the same order.
+    await client.query(`DELETE FROM nodes WHERE id = $1`, [id]);
     await client.query(`DELETE FROM metrics_history WHERE node_id = $1`, [id]);
     await client.query(`DELETE FROM detail_history WHERE node_id = $1`, [id]);
     await client.query(`DELETE FROM node_detail WHERE node_id = $1`, [id]);
@@ -921,14 +938,7 @@ export async function deleteNode(id: string): Promise<void> {
         WHERE node_ids ? $1`,
       [id],
     );
-    await client.query(`DELETE FROM nodes WHERE id = $1`, [id]);
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 // setNodeName updates a node's display name (empty string clears it). Keyed by

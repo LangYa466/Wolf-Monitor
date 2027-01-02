@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 import { NextRequest, NextResponse, after } from "next/server";
-import { getNodeNet, saveReport } from "@/lib/db";
+import { getNodeNet, saveReport, transaction } from "@/lib/db";
 import { authorizeReport, tokenFromHeader } from "@/lib/auth";
 import { sanitizeDetail, saveDetail } from "@/lib/detail";
 import { clientIp } from "@/lib/net";
@@ -200,9 +200,11 @@ export async function POST(req: NextRequest) {
     ) {
       country = await resolveCountry(ip);
     }
-    await saveReport(body, { ip, country, id: nodeId });
     const detail = sanitizeDetail(body.detail);
-    if (detail) await saveDetail(nodeId, detail, metrics);
+    await transaction(async (db) => {
+      await saveReport(db, body, { ip, country, id: nodeId });
+      if (detail) await saveDetail(db, nodeId, detail, metrics);
+    }, false);
     // Drive alert/offline evaluation off node traffic (throttled), so alerts
     // work even when no external cron is configured. Runs after the response
     // via waitUntil, so it never delays the node.
