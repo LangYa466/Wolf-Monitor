@@ -35,8 +35,13 @@ On first visit the app redirects to **`/setup`** to create the admin account
 (email + password; the form follows Google standards so the browser/password
 manager offers to generate & save a strong password). After that, **`/login`**
 guards the Settings page. Login is rate-limited (per-IP and per-email, DB-backed
-so the counter survives restarts). The dashboard and `/latency` pages are public
-status views.
+so the counter survives restarts).
+
+With **public dashboard** on, guests see basic status, hardware, traffic and the
+last 24 hours without signing in. Everything else stays on the server until an
+admin signs in: processes, disk and interface names, the breakdown per core, disk
+and interface, temperatures, kernel version, hostname and latency. IP addresses
+are never sent to the browser at all.
 
 ## Country, sorting, CDN
 
@@ -56,7 +61,12 @@ created automatically on first request (`CREATE TABLE IF NOT EXISTS`):
 
 - `nodes` — one row per host: `host`/`metrics` JSON, `last_seen`, `ip`,
   `country`, `sort_order`.
-- `metrics_history` — append-only time series (cpu, mem, disk, net, disk IO).
+- `metrics_history` — append-only time series (cpu, mem, disk, net, disk IO),
+  kept for 30 days.
+- `node_detail` / `detail_history` — latest breakdown (cores, memory, disks,
+  interfaces, programs) and its history, thinned to one row a minute after a day
+  and kept for 30 days. Programs have no history.
+- `traffic_daily` — bytes sent and received per node and day (UTC+8).
 - `users` / `sessions` — admin accounts and login sessions.
 - `app_settings` — node token, ipinfo token, notification config.
 - `alert_rules` / `offline_settings` / `ping_tasks` / `ping_results` — monitoring.

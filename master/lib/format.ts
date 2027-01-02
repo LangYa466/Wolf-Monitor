@@ -63,6 +63,11 @@ export function byteRate(bytesPerSec: number, digits = 1): string {
   return `${v.toFixed(d)} ${units[i]}/s`;
 }
 
+// Axis labels drop an empty decimal: "20 MB/s", "64 GiB".
+export const axisRate = (n: number) => byteRate(n).replace(".0 ", " ");
+export const axisBytes = (n: number) => ibytes(n, 1).replace(".0 ", " ");
+export const axisPct = (n: number) => pct(n).replace(".0%", "%");
+
 export function uptime(seconds: number): string {
   if (!seconds) return "—";
   const d = Math.floor(seconds / 86400);

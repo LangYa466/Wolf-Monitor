@@ -80,7 +80,95 @@ export interface Report {
   token: string;
   host: HostInfo;
   metrics: Metrics;
+  detail?: Detail;
   clientTs: number;
+}
+
+// Detail breaks Metrics down (nodes since 1.11.0, every few seconds). Counters
+// are cumulative and CPU times in milliseconds. Admins only.
+export interface Detail {
+  at: number; // unix millis on the node
+  // Absent when the node measures a container's limits instead of the machine.
+  cpu?: { user: number; system: number; iowait: number; steal: number; idle: number };
+  cores?: number[]; // busy time of each logical core
+  memCache: number; // not part of Metrics.memUsed
+  memArc: number; // ZFS cache, part of it
+  volumes: Volume[];
+  disks: (DiskInfo & { read: number; write: number })[];
+  nics: { name: string; sent: number; recv: number }[];
+  processes?: ProcessInfo[]; // absent when not sampled this time
+}
+
+export interface Volume {
+  mount: string; // "" for a pool measured as a whole
+  device: string;
+  fs: string;
+  total: number;
+  used: number;
+  free: number;
+}
+
+export interface DiskInfo {
+  name: string;
+  model?: string;
+  size?: number;
+}
+
+// Every process with the same name in the same container.
+export interface ProcessInfo {
+  name: string;
+  container?: string;
+  pid?: number; // only when it is a single process
+  count: number;
+  cpu: number; // percent of one core
+  memory: number;
+}
+
+// What the per-resource tabs consume. The arrays in a point line up with
+// volumes, disks and nics; null where a point has no value for one.
+export interface NodeDetail {
+  volumes: Volume[];
+  disks: DiskInfo[];
+  nics: string[];
+  processes: ProcessInfo[];
+  processesAt: number; // unix millis, 0 when never reported
+  current: DetailPoint | null;
+  points: DetailPoint[];
+}
+
+export interface DetailPoint {
+  ts: number;
+  cpu: { user: number; system: number; iowait: number; steal: number } | null; // percent
+  cores: number[]; // percent
+  // Bytes. programs + arc is Metrics.memUsed.
+  memory: { programs: number; arc: number; cache: number; swap: number };
+  volumes: (number | null)[]; // percent used
+  disks: ({ read: number; write: number } | null)[]; // bytes/s
+  nics: ({ up: number; down: number } | null)[]; // bytes/s
+}
+
+export interface TrafficDay {
+  day: string; // YYYY-MM-DD
+  sent: number;
+  recv: number;
+}
+
+export interface TrafficMonth {
+  month: string; // YYYY-MM
+  from: string; // first day with data
+  sent: number;
+  recv: number;
+}
+
+export interface Traffic {
+  days: TrafficDay[];
+  months: TrafficMonth[];
+}
+
+// The last hour in minute steps, null where nothing was reported.
+export interface Sparkline {
+  cpu: (number | null)[]; // percent
+  net: (number | null)[]; // bytes/s, both directions
 }
 
 // ── Monitoring: load alerts / offline / latency ────────────────────────────

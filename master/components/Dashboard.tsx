@@ -2,7 +2,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import type { NodeView } from "@/lib/types";
+import type { NodeView, Sparkline } from "@/lib/types";
+import { C } from "@/components/Charts";
+import { useLive } from "@/components/useLive";
+import { Sparkline as SparklineChart } from "@/components/Sparkline";
 import { datetime, flagUrl, ibytes, pct, speed, uptime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
@@ -25,6 +28,7 @@ import { SegmentedControl } from "@/components/ui/segmented";
 import { SelectMenu } from "@/components/ui/select-menu";
 
 const POLL_MS = 3000;
+const SPARK_POLL_MS = 60_000;
 const SORT_KEY = "wolf_sort";
 const SORT_DIR_KEY = "wolf_sort_dir";
 const REGION_KEY = "wolf_region";
@@ -118,6 +122,7 @@ export default function Dashboard({
     localStorage.setItem(key, v);
   }
 
+  const sparklines = useLive<{ nodes: Record<string, Sparkline> }>("/api/sparklines", SPARK_POLL_MS).data?.nodes;
   const online = nodes.filter((n) => n.online).length;
   const offline = nodes.length - online;
 
@@ -157,18 +162,18 @@ export default function Dashboard({
 
   return (
     <div>
-      {/* ── Header: 概览 + live clock, avatar / traffic card ───────────────── */}
+      {/* ── Header: title + live clock, avatar / traffic card ───────────────── */}
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
             <LayoutDashboard className="size-6 text-primary" /> {t("overview")}
             {isPublic && (
-              <span
-                className="rounded-full bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground"
-                title={t("publicTitle")}
+              <Link
+                href="/login"
+                className="rounded-full bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground transition-colors hover:text-foreground"
               >
                 {t("publicBadge")}
-              </span>
+              </Link>
             )}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground tnum">
@@ -177,7 +182,7 @@ export default function Dashboard({
         </div>
 
         <div className="flex w-full items-center justify-between gap-3 rounded-md border border-border bg-card px-4 py-3 sm:w-auto sm:justify-start">
-          <div className="grid grid-cols-2 gap-x-5 gap-y-1 text-xs tnum">
+          <div className="grid flex-1 grid-cols-2 gap-x-4 gap-y-1 text-xs tnum sm:gap-x-5">
             <Traffic dir="up" label={t("totalUp")} value={ibytes(totals.up)} />
             <Traffic dir="down" label={t("totalDown")} value={ibytes(totals.down)} />
             <Traffic dir="up" label={t("upRate")} value={speed(totals.upSpeed)} live />
@@ -189,7 +194,7 @@ export default function Dashboard({
             <Capacity icon={HardDrive} label={t("totalDisk")} value={ibytes(totals.disk)} />
             <Capacity icon={ArrowLeftRight} label={t("totalSwap")} value={ibytes(totals.swap)} />
           </div>
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-primary/30 to-primary/5">
+          <div className="hidden h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-primary/30 to-primary/5 sm:flex">
             <Radar className="size-6 text-primary" />
           </div>
         </div>
@@ -279,13 +284,13 @@ export default function Dashboard({
       ) : view === "grid" ? (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           {filtered.map((n) => (
-            <ServerRow key={n.id} node={n} />
+            <ServerRow key={n.id} node={n} spark={sparklines?.[n.opaqueId]} />
           ))}
         </div>
       ) : (
         <div className="overflow-hidden rounded-md border border-border">
           {filtered.map((n, i) => (
-            <ServerListRow key={n.id} node={n} first={i === 0} />
+            <ServerListRow key={n.id} node={n} first={i === 0} spark={sparklines?.[n.opaqueId]} />
           ))}
         </div>
       )}
@@ -326,12 +331,12 @@ function Traffic({
   return (
     <div className="flex items-center gap-1.5">
       <Arrow className={cn("size-3", dir === "up" ? "text-primary" : "text-success")} />
-      <span className="text-muted-foreground">{label}</span>
+      <span className="whitespace-nowrap text-muted-foreground">{label}</span>
       {/* Fixed-width right-aligned value keeps the two-column layout from
           shifting as totals tick up. */}
       <span
         className={cn(
-          "ml-auto min-w-[84px] text-right font-semibold tabular-nums",
+          "ml-auto whitespace-nowrap text-right font-semibold tabular-nums sm:min-w-[84px]",
           live && "text-foreground",
         )}
       >
@@ -423,10 +428,10 @@ function pctColor(p: number): string {
 // Each metric Cell is a fixed-width column (~68px) so labels and values line
 // up across every row regardless of value length ("4.0%" vs "100.0%",
 // "1.57K/s" vs "195.60K/s"). Without the fixed width grids/flex auto-size to
-// content and the columns jitter row-by-row.
+// content and the columns jitter row-by-row. On phones the cells share the row.
 function Cell({ label, value, className }: { label: string; value: string; className?: string }) {
   return (
-    <div className="w-[68px] shrink-0 text-center">
+    <div className="min-w-0 flex-1 text-center sm:w-[68px] sm:flex-none">
       <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</div>
       <div className={cn("truncate text-[13px] font-semibold tabular-nums", className)}>{value}</div>
     </div>
@@ -438,7 +443,7 @@ function Cell({ label, value, className }: { label: string; value: string; class
 function NetCell({ up, down }: { up: number; down: number }) {
   const { t } = useI18n();
   return (
-    <div className="w-[88px] shrink-0 text-center">
+    <div className="min-w-0 flex-[1.5] text-center sm:w-[88px] sm:flex-none">
       <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{t("mNet")}</div>
       <div className="flex flex-col items-center gap-0 text-[11px] font-semibold leading-tight tabular-nums">
         <span className="inline-flex items-center gap-0.5">
@@ -458,7 +463,7 @@ function NetCell({ up, down }: { up: number; down: number }) {
 function TotalCell({ sent, recv }: { sent: number; recv: number }) {
   const { t } = useI18n();
   return (
-    <div className="w-[88px] shrink-0 text-center">
+    <div className="min-w-0 flex-[1.5] text-center sm:w-[88px] sm:flex-none">
       <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{t("mTotal")}</div>
       <div className="flex flex-col items-center gap-0 text-[11px] font-semibold leading-tight tabular-nums">
         <span className="inline-flex items-center gap-0.5">
@@ -472,39 +477,67 @@ function TotalCell({ sent, recv }: { sent: number; recv: number }) {
   );
 }
 
-// Grid-view card: one server as a horizontal row of identity + 5 metric cells.
-function ServerRow({ node }: { node: NodeView }) {
+// The last hour of CPU and traffic, side by side.
+function Sparklines({ spark, className }: { spark?: Sparkline; className?: string }) {
+  const { t } = useI18n();
+  return (
+    <div className={cn("gap-4", className)}>
+      <SparklineChart
+        className="flex-1"
+        data={spark?.cpu}
+        least={20}
+        color={C.blue}
+        label={t("sparkCpu")}
+        title={(avg, max) => t("sparkTitle", { avg: pct(avg), max: pct(max) })}
+      />
+      <SparklineChart
+        className="flex-1"
+        data={spark?.net}
+        least={100 * 1024}
+        color={C.cyan}
+        label={t("sparkNet")}
+        title={(avg, max) => t("sparkTitle", { avg: speed(avg), max: speed(max) })}
+      />
+    </div>
+  );
+}
+
+// Grid-view card: identity + metric cells, with the last hour below.
+function ServerRow({ node, spark }: { node: NodeView; spark?: Sparkline }) {
   const { t } = useI18n();
   const { host, metrics: m } = node;
   return (
     <Link
       href={`/server/${encodeURIComponent(node.opaqueId)}`}
-      className="flex flex-col gap-2.5 rounded-md border border-border bg-card px-4 py-3 transition-colors hover:border-muted-foreground/40 sm:flex-row sm:items-center sm:gap-3"
+      className="block rounded-md border border-border bg-card px-4 py-3 transition-colors hover:border-muted-foreground/40"
     >
-      <div className="flex min-w-0 items-center gap-3 sm:flex-1">
-        <StatusDot online={node.online} />
-        <Flag cc={node.country} />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[15px] font-semibold" title={host.hostname}>
-            {node.name?.trim() || host.hostname}
-          </div>
-          <div className="truncate text-[11px] text-muted-foreground">
-            {node.online ? uptime(m.uptime) : t("offline")} · {host.arch}
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
+        <div className="flex min-w-0 items-center gap-3 sm:flex-1">
+          <StatusDot online={node.online} />
+          <Flag cc={node.country} />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[15px] font-semibold" title={host.hostname}>
+              {node.name?.trim() || host.hostname}
+            </div>
+            <div className="truncate text-[11px] text-muted-foreground">
+              {node.online ? uptime(m.uptime) : t("offline")} · {host.arch}
+            </div>
           </div>
         </div>
+        <div className="flex gap-x-2 sm:shrink-0 sm:gap-x-4">
+          <Cell label={t("mCpu")} value={pct(m.cpuUsage)} className={pctColor(m.cpuUsage)} />
+          <Cell label={t("mMem")} value={pct(m.memPercent)} className={pctColor(m.memPercent)} />
+          <Cell label={t("mStorage")} value={pct(m.diskPercent)} className={pctColor(m.diskPercent)} />
+          <NetCell up={m.netUpSpeed} down={m.netDownSpeed} />
+        </div>
       </div>
-      <div className="flex gap-x-2 sm:shrink-0 sm:gap-x-4">
-        <Cell label={t("mCpu")} value={pct(m.cpuUsage)} className={pctColor(m.cpuUsage)} />
-        <Cell label={t("mMem")} value={pct(m.memPercent)} className={pctColor(m.memPercent)} />
-        <Cell label={t("mStorage")} value={pct(m.diskPercent)} className={pctColor(m.diskPercent)} />
-        <NetCell up={m.netUpSpeed} down={m.netDownSpeed} />
-      </div>
+      <Sparklines spark={spark} className="mt-2.5 flex" />
     </Link>
   );
 }
 
 // List-view row: denser single-line layout for many servers.
-function ServerListRow({ node, first }: { node: NodeView; first: boolean }) {
+function ServerListRow({ node, first, spark }: { node: NodeView; first: boolean; spark?: Sparkline }) {
   const { t } = useI18n();
   const { host, metrics: m } = node;
   return (
@@ -527,7 +560,9 @@ function ServerListRow({ node, first }: { node: NodeView; first: boolean }) {
           </div>
         </div>
       </div>
-      <div className="flex gap-x-2 sm:flex-1 sm:justify-end sm:gap-x-6">
+      {/* No room for it beside the cells between phones and laptops. */}
+      <Sparklines spark={spark} className="flex flex-1 sm:hidden lg:flex lg:px-3" />
+      <div className="flex gap-x-1 sm:ml-auto sm:shrink-0 sm:gap-x-4">
         <Cell label={t("mCpu")} value={pct(m.cpuUsage)} className={pctColor(m.cpuUsage)} />
         <Cell label={t("mMem")} value={pct(m.memPercent)} className={pctColor(m.memPercent)} />
         <Cell label={t("mStorage")} value={pct(m.diskPercent)} className={pctColor(m.diskPercent)} />

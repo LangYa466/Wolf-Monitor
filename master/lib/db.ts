@@ -6,6 +6,7 @@ import {
   scryptSync,
 } from "crypto";
 import { MAX_GPUS, MAX_GPU_NAME, type GpuStat, type HostInfo, type Metrics, type NodeView, type Report } from "./types";
+import { datetime } from "./format";
 import { decodeNodeId, encodeNodeId } from "./opaqueid";
 
 // A node is considered offline if no report arrived within this window.
@@ -208,6 +209,40 @@ ALTER TABLE metrics_history ADD COLUMN IF NOT EXISTS cpu_temp DOUBLE PRECISION N
 ALTER TABLE metrics_history ADD COLUMN IF NOT EXISTS udp      BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE metrics_history ADD COLUMN IF NOT EXISTS gpu      DOUBLE PRECISION NOT NULL DEFAULT 0;
 ALTER TABLE metrics_history ADD COLUMN IF NOT EXISTS gpu_temp DOUBLE PRECISION NOT NULL DEFAULT 0;
+-- NULL in rows from before the column, since an idle server really has load 0.
+ALTER TABLE metrics_history ADD COLUMN IF NOT EXISTS load1    REAL;
+
+-- Latest breakdown of each node. It names programs, mountpoints and interfaces,
+-- so it lives apart from nodes, which guests may see parts of.
+CREATE TABLE IF NOT EXISTS node_detail (
+  node_id      TEXT PRIMARY KEY,
+  ts           BIGINT NOT NULL,
+  data         JSONB NOT NULL,
+  processes    JSONB,
+  processes_ts BIGINT
+);
+
+-- History of the breakdown as cumulative counters: any two rows give the exact
+-- average between them. Charts therefore read one row per point, and thinning
+-- old rows loses nothing. keep marks the first row of each minute.
+CREATE TABLE IF NOT EXISTS detail_history (
+  node_id TEXT NOT NULL,
+  ts      BIGINT NOT NULL,
+  keep    BOOLEAN NOT NULL,
+  data    JSONB NOT NULL,
+  PRIMARY KEY (node_id, ts)
+);
+CREATE INDEX IF NOT EXISTS detail_history_thin ON detail_history (ts) WHERE NOT keep;
+
+-- Traffic per day in UTC+8, like every time shown. Kept for good: a node adds
+-- one small row a day.
+CREATE TABLE IF NOT EXISTS traffic_daily (
+  node_id TEXT NOT NULL,
+  day     DATE NOT NULL,
+  sent    BIGINT NOT NULL,
+  recv    BIGINT NOT NULL,
+  PRIMARY KEY (node_id, day)
+);
 
 -- Stable auto-increment id (hidden behind an encrypted opaque id in URLs) and
 -- an optional admin-set display name. Adding a serial column backfills existing
@@ -449,32 +484,79 @@ export async function isPublicDashboard(): Promise<boolean> {
   return (await getSetting<boolean>(PUBLIC_DASHBOARD_KEY)) === true;
 }
 
-// Public dashboard exposure: hide latency (admin-only on the route side) and
-// the host's machine name (some operators run probes with hostnames that
-// leak project/customer identifiers). All other host facts (CPU model,
-// memory/disk totals, uptime, boot time) and live metrics pass through.
+// publicNodes is everything guests get about a node. Fields are listed one by
+// one so that a new one stays private until it is added here. Left out on
+// purpose: hostname, kernel, agent version, temperatures and the process count.
 export function publicNodes(nodes: NodeView[]): NodeView[] {
-  return nodes.map(
-    (n) =>
-      ({
-        id: n.opaqueId, // url identity stays opaque
-        opaqueId: n.opaqueId,
-        name: n.name, // admin-set display name (intentional)
-        // The exact kernel tells an attacker what to probe: admin-only.
-        host: { ...n.host, hostname: "", kernelVersion: undefined },
-        // Strip temperatures — thermal readings expose bare-metal vs cloud-VM
-        // status and can leak workload signals: admin-only.
-        metrics: {
-          ...n.metrics,
-          cpuTemp: 0,
-          gpus: n.metrics.gpus?.map(({ usage }) => ({ usage })),
-        },
-        lastSeen: n.lastSeen,
-        online: n.online,
-        country: n.country,
-        sortOrder: n.sortOrder,
-      }) as NodeView,
-  );
+  return nodes.map(({ host: h, metrics: m, ...n }) => ({
+    id: n.opaqueId,
+    opaqueId: n.opaqueId,
+    name: n.name,
+    host: {
+      hostname: "",
+      os: h.os,
+      osName: h.osName,
+      platform: h.platform,
+      platformVersion: h.platformVersion,
+      arch: h.arch,
+      virtualization: h.virtualization,
+      cpuModel: h.cpuModel,
+      cpuCores: h.cpuCores,
+      cpuPhysicalCores: h.cpuPhysicalCores,
+      memTotal: h.memTotal,
+      swapTotal: h.swapTotal,
+      diskTotal: h.diskTotal,
+      bootTime: h.bootTime,
+      gpus: h.gpus,
+      trafficResetDay: h.trafficResetDay,
+    },
+    metrics: {
+      uptime: m.uptime,
+      cpuUsage: m.cpuUsage,
+      memUsed: m.memUsed,
+      memPercent: m.memPercent,
+      swapUsed: m.swapUsed,
+      diskUsed: m.diskUsed,
+      diskPercent: m.diskPercent,
+      diskReadBytes: 0,
+      diskWriteBytes: 0,
+      diskReadSpeed: m.diskReadSpeed,
+      diskWriteSpeed: m.diskWriteSpeed,
+      netSent: m.netSent,
+      netRecv: m.netRecv,
+      netUpSpeed: m.netUpSpeed,
+      netDownSpeed: m.netDownSpeed,
+      load1: m.load1,
+      load5: m.load5,
+      load15: m.load15,
+      tcpConns: m.tcpConns,
+      udpConns: m.udpConns,
+      procs: 0,
+      gpus: m.gpus?.map(({ usage }) => ({ usage })),
+    },
+    lastSeen: n.lastSeen,
+    online: n.online,
+    country: n.country,
+    sortOrder: n.sortOrder,
+  }));
+}
+
+// publicHistory is the same for history points.
+export function publicHistory(points: HistoryPoint[]): HistoryPoint[] {
+  return points.map((p) => ({
+    ts: p.ts,
+    cpu: p.cpu,
+    memPct: p.memPct,
+    diskPct: p.diskPct,
+    netUp: p.netUp,
+    netDown: p.netDown,
+    diskR: p.diskR,
+    diskW: p.diskW,
+    tcp: p.tcp,
+    udp: p.udp,
+    swapUsed: p.swapUsed,
+    gpu: p.gpu,
+  }));
 }
 
 // ensureSchema runs the idempotent DDL exactly once per process.
@@ -591,6 +673,28 @@ function gpuSummary(gpus: GpuStat[] = []): { usage: number; temp: number } {
   };
 }
 
+interface PreviousReport {
+  sent: string | null; // null on a node's first report
+  recv: string | null;
+  boot: number | null;
+  reset_day: number | null;
+}
+
+// trafficSince is what passed since the previous report. The counters restart
+// with the machine or, with a monthly reset, on that day.
+function trafficSince(prev: PreviousReport, host: HostInfo, sent: number, recv: number): [number, number] {
+  const lastSent = Number(prev.sent);
+  const lastRecv = Number(prev.recv);
+  const monthly = (host.trafficResetDay ?? 0) > 0;
+  // Never recorded, or counted from another start before: no way to tell.
+  if (lastSent + lastRecv === 0 || monthly !== (prev.reset_day ?? 0) > 0) return [0, 0];
+  const boot = prev.boot ?? 0;
+  const rebooted = !monthly && boot > 0 && host.bootTime > boot + 30;
+  const since = (now: number, last: number) =>
+    rebooted || (monthly && now < last) ? now : Math.max(0, now - last);
+  return [since(sent, lastSent), since(recv, lastRecv)];
+}
+
 // saveReport upserts the node's latest state and appends a history row.
 // `ip`/`country` are resolved by the caller (it has the request headers); when
 // omitted the existing values are preserved (COALESCE). New nodes get a
@@ -640,8 +744,14 @@ export async function saveReport(
          > COALESCE((nodes.host->>'bootTime')::bigint, 0) + 30
      AND COALESCE((nodes.host->>'trafficResetDay')::int, 0) = 0
      AND NOT ${MONTHLY})`;
-  await pool.query(
-    `INSERT INTO nodes (id, host, metrics, last_seen, updated_at, ip, country, sort_order,
+  const sent = counter(safeMetrics.netSent);
+  const recv = counter(safeMetrics.netRecv);
+  const { rows: [prev] } = await pool.query<PreviousReport>(
+    `WITH prev AS (
+       SELECT net_sent_last, net_recv_last,
+              (host->>'bootTime')::float8 AS boot, (host->>'trafficResetDay')::int AS reset_day
+         FROM nodes WHERE id = $1)
+     INSERT INTO nodes (id, host, metrics, last_seen, updated_at, ip, country, sort_order,
                         net_sent_last, net_recv_last)
      VALUES ($1, $2, $3, $4, now(), $5, $6,
              COALESCE((SELECT MAX(sort_order) + 1 FROM nodes), 0), $7::bigint, $8::bigint)
@@ -668,9 +778,21 @@ export async function saveReport(
            updated_at = now(),
            ip = COALESCE($5, nodes.ip),
            country = CASE WHEN nodes.country_manual THEN nodes.country
-                          ELSE COALESCE($6, nodes.country) END`,
-    [id, hostJson, metricsJson, now, ip, country, counter(safeMetrics.netSent), counter(safeMetrics.netRecv)]
+                          ELSE COALESCE($6, nodes.country) END
+     RETURNING (SELECT net_sent_last FROM prev) AS sent, (SELECT net_recv_last FROM prev) AS recv,
+               (SELECT boot FROM prev) AS boot, (SELECT reset_day FROM prev) AS reset_day`,
+    [id, hostJson, metricsJson, now, ip, country, sent, recv]
   );
+
+  const [daySent, dayRecv] = trafficSince(prev, safeHost, sent, recv);
+  if (daySent + dayRecv > 0) {
+    await pool.query(
+      `INSERT INTO traffic_daily AS d (node_id, day, sent, recv) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (node_id, day) DO UPDATE
+         SET sent = d.sent + EXCLUDED.sent, recv = d.recv + EXCLUDED.recv`,
+      [id, datetime(now).slice(0, 10), daySent, dayRecv],
+    );
+  }
 
   // Throttle metrics_history writes per node: at most 1 row / HISTORY_MIN_INTERVAL_MS.
   // The UPDATE acts as an atomic claim — only the caller that wins it inserts.
@@ -684,8 +806,8 @@ export async function saveReport(
     await pool.query(
       `INSERT INTO metrics_history
          (node_id, ts, cpu, mem_pct, disk_pct, net_up, net_down, disk_r, disk_w,
-          procs, tcp, mem_used, swap_used, cpu_temp, udp, gpu, gpu_temp)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+          procs, tcp, mem_used, swap_used, cpu_temp, udp, gpu, gpu_temp, load1)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
       [
         id,
         now,
@@ -704,6 +826,7 @@ export async function saveReport(
         safeMetrics.udpConns ?? 0,
         gpu.usage,
         gpu.temp,
+        safeMetrics.load1,
       ]
     );
   }
@@ -766,6 +889,9 @@ export async function deleteNode(id: string): Promise<void> {
   try {
     await client.query("BEGIN");
     await client.query(`DELETE FROM metrics_history WHERE node_id = $1`, [id]);
+    await client.query(`DELETE FROM detail_history WHERE node_id = $1`, [id]);
+    await client.query(`DELETE FROM node_detail WHERE node_id = $1`, [id]);
+    await client.query(`DELETE FROM traffic_daily WHERE node_id = $1`, [id]);
     await client.query(`DELETE FROM alert_state WHERE node_id = $1`, [id]);
     await client.query(`DELETE FROM offline_settings WHERE node_id = $1`, [id]);
     await client.query(`DELETE FROM ping_results WHERE node_id = $1`, [id]);
@@ -888,14 +1014,15 @@ export interface HistoryPoint {
   netDown: number;
   diskR: number;
   diskW: number;
-  procs: number;
   tcp: number;
-  memUsed: number;
-  swapUsed: number;
-  cpuTemp: number;
   udp: number;
+  swapUsed: number;
   gpu: number; // average usage in %
-  gpuTemp: number; // hottest card in °C
+  // Admins only, see publicHistory.
+  procs?: number;
+  cpuTemp?: number;
+  gpuTemp?: number; // hottest card in °C
+  load1?: number | null; // null before it was recorded
 }
 
 // Public callers (guests on a public dashboard) receive the opaque (encrypted)
@@ -920,56 +1047,16 @@ export async function resolveInternalNodeId(idOrOpaque: string): Promise<string 
 
 export async function getHistory(
   idOrOpaque: string,
-  limit = 120,
-  sinceMs?: number
+  limit: number,
+  sinceMs: number
 ): Promise<HistoryPoint[]> {
   await ensureSchema();
   const nodeId = await resolveInternalNodeId(idOrOpaque);
   if (!nodeId) return [];
 
-  // Sample rows land in metrics_history every HISTORY_MIN_INTERVAL_MS (5s).
-  // Over a 7-day window that's up to 120k rows, and a naive `ORDER BY ts DESC
-  // LIMIT $limit` would silently truncate to the most recent ~3 hours, so the
-  // 7d/30d picks would draw a few hours of data under a "7d" axis label. When
-  // the caller passes a sinceMs we bucket-AVG by `(now-sinceMs)/limit` ms so
-  // each chart pixel corresponds to a real time slice instead of a head-truncated
-  // tail. For realtime (no sinceMs) we keep the raw LIMIT path — the chart wants
-  // the last N samples verbatim.
-  const noWindow = !sinceMs || sinceMs <= 0;
-  if (noWindow) {
-    const { rows } = await getPool().query(
-      `SELECT ts, cpu, mem_pct, disk_pct, net_up, net_down, disk_r, disk_w,
-              procs, tcp, mem_used, swap_used, cpu_temp, udp, gpu, gpu_temp
-         FROM metrics_history
-        WHERE node_id = $1
-        ORDER BY ts DESC
-        LIMIT $2`,
-      [nodeId, limit],
-    );
-    return rows
-      .map((r) => ({
-        ts: Number(r.ts),
-        cpu: r.cpu,
-        memPct: r.mem_pct,
-        diskPct: r.disk_pct,
-        netUp: Number(r.net_up),
-        netDown: Number(r.net_down),
-        diskR: Number(r.disk_r),
-        diskW: Number(r.disk_w),
-        procs: Number(r.procs),
-        tcp: Number(r.tcp),
-        memUsed: Number(r.mem_used),
-        swapUsed: Number(r.swap_used),
-        cpuTemp: Number(r.cpu_temp) || 0,
-        udp: Number(r.udp),
-        gpu: r.gpu,
-        gpuTemp: r.gpu_temp,
-      }))
-      .reverse();
-  }
-
-  // Bucket size in ms; never smaller than the per-row write interval so we
-  // don't ask Postgres to GROUP BY a column with one row per bucket.
+  // A row lands every HISTORY_MIN_INTERVAL_MS (5s), up to 120k in a 7-day
+  // window, so average them into `limit` equal time slices. Buckets are never
+  // smaller than the write interval.
   const windowMs = Math.max(1, Date.now() - sinceMs);
   const bucketMs = Math.max(HISTORY_MIN_INTERVAL_MS, Math.ceil(windowMs / Math.max(1, limit)));
 
@@ -984,12 +1071,12 @@ export async function getHistory(
             AVG(disk_w)::float8    AS disk_w,
             AVG(procs)::float8     AS procs,
             AVG(tcp)::float8       AS tcp,
-            AVG(mem_used)::float8  AS mem_used,
             AVG(swap_used)::float8 AS swap_used,
             AVG(cpu_temp)::float8  AS cpu_temp,
             AVG(udp)::float8       AS udp,
             AVG(gpu)::float8       AS gpu,
-            AVG(gpu_temp)::float8  AS gpu_temp
+            AVG(gpu_temp)::float8  AS gpu_temp,
+            AVG(load1)::float8     AS load1
        FROM metrics_history
       WHERE node_id = $1 AND ts >= $2
       GROUP BY bucket_ts
@@ -1008,30 +1095,33 @@ export async function getHistory(
     diskW: Number(r.disk_w),
     procs: Number(r.procs),
     tcp: Number(r.tcp),
-    memUsed: Number(r.mem_used),
     swapUsed: Number(r.swap_used),
     cpuTemp: Number(r.cpu_temp) || 0,
     udp: Number(r.udp),
     gpu: r.gpu,
     gpuTemp: r.gpu_temp,
+    load1: r.load1,
   }));
 }
 
-// pruneHistory trims rows older than the retention window (best-effort).
-// Covers both metrics_history and ping_results — the latter is otherwise
-// never pruned and grows linearly with task_count × node_count × tick_rate.
-export async function pruneHistory(retentionMs = 30 * 24 * 60 * 60 * 1000) {
-  const cutoff = Date.now() - retentionMs;
-  const pool = getPool();
-  try {
-    await pool.query(`DELETE FROM metrics_history WHERE ts < $1`, [cutoff]);
-  } catch {
-    /* best-effort */
-  }
-  try {
-    await pool.query(`DELETE FROM ping_results WHERE ts < $1`, [cutoff]);
-  } catch {
-    /* best-effort */
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const RETENTION_MS = 30 * DAY_MS;
+
+// pruneHistory trims rows older than the retention window, and the breakdown to
+// one row a minute after a day. Best-effort.
+export async function pruneHistory() {
+  const now = Date.now();
+  for (const [sql, cutoff] of [
+    [`DELETE FROM metrics_history WHERE ts < $1`, now - RETENTION_MS],
+    [`DELETE FROM ping_results WHERE ts < $1`, now - RETENTION_MS],
+    [`DELETE FROM detail_history WHERE ts < $1`, now - RETENTION_MS],
+    [`DELETE FROM detail_history WHERE NOT keep AND ts < $1`, now - DAY_MS],
+  ] as const) {
+    try {
+      await getPool().query(sql, [cutoff]);
+    } catch {
+      /* best-effort */
+    }
   }
 }
 

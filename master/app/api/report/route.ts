@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 import { NextRequest, NextResponse, after } from "next/server";
 import { getNodeNet, saveReport } from "@/lib/db";
 import { authorizeReport, tokenFromHeader } from "@/lib/auth";
+import { sanitizeDetail, saveDetail } from "@/lib/detail";
 import { clientIp } from "@/lib/net";
 import { resolveCountry, shouldResolve } from "@/lib/geo";
 import { maybeEvaluate } from "@/lib/monitoring";
@@ -17,8 +18,8 @@ const RL_REFILL = 30;
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// Hard cap on POST body. Real reports are <2KB; reject anything that would
-// let a node-token holder bloat the nodes.host jsonb column.
+// Hard cap on POST body. Real reports stay under 6KB; reject anything that
+// would let a node-token holder bloat the database.
 const MAX_BODY_BYTES = 32_000;
 
 // Strip CR/LF/NUL/ANSI/control chars from values that flow into console.error,
@@ -200,6 +201,8 @@ export async function POST(req: NextRequest) {
       country = await resolveCountry(ip);
     }
     await saveReport(body, { ip, country, id: nodeId });
+    const detail = sanitizeDetail(body.detail);
+    if (detail) await saveDetail(nodeId, detail, metrics);
     // Drive alert/offline evaluation off node traffic (throttled), so alerts
     // work even when no external cron is configured. Runs after the response
     // via waitUntil, so it never delays the node.
