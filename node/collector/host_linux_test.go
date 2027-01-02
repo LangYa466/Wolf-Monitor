@@ -75,14 +75,14 @@ HugePages_Total:       0
 `
 	ram, swap := parseMeminfo(meminfo, false)
 	// 1000 - free 200 - droppable 500 + shared 100
-	if want := (memUsage{1000 << 10, 400 << 10}); ram != want {
+	if want := (memUsage{1000 << 10, 400 << 10, 400 << 10}); ram != want {
 		t.Errorf("ram = %+v, want %+v", ram, want)
 	}
-	if want := (memUsage{500 << 10, 170 << 10}); swap != want {
+	if want := (memUsage{total: 500 << 10, used: 170 << 10}); swap != want {
 		t.Errorf("swap = %+v, want %+v", swap, want)
 	}
-	if ram, _ := parseMeminfo(meminfo, true); ram.used != 800<<10 {
-		t.Errorf("with cache: used = %d", ram.used)
+	if ram, _ := parseMeminfo(meminfo, true); ram.used != 800<<10 || ram.cache != 0 {
+		t.Errorf("with cache: %+v", ram)
 	}
 	// Containers can report more cache than used memory; never underflow.
 	if ram, _ := parseMeminfo("MemTotal: 100 kB\nMemFree: 60 kB\nCached: 90 kB\n", false); ram.used != 40<<10 {
@@ -144,9 +144,9 @@ func TestCgroupMemory(t *testing.T) {
 		want  memUsage
 		ok    bool
 	}{
-		{"v2", map[string]string{"memory.max": "1073741824", "memory.current": "536870912"}, memUsage{1 << 30, 1 << 29}, true},
+		{"v2", map[string]string{"memory.max": "1073741824", "memory.current": "536870912"}, memUsage{total: 1 << 30, used: 1 << 29}, true},
 		{"v2 unlimited", map[string]string{"memory.max": "max", "memory.current": "536870912"}, memUsage{}, false},
-		{"v1", map[string]string{"memory/memory.limit_in_bytes": "1048576", "memory/memory.usage_in_bytes": "4096"}, memUsage{1 << 20, 4096}, true},
+		{"v1", map[string]string{"memory/memory.limit_in_bytes": "1048576", "memory/memory.usage_in_bytes": "4096"}, memUsage{total: 1 << 20, used: 4096}, true},
 		{"v1 unlimited", map[string]string{"memory/memory.limit_in_bytes": "9223372036854771712", "memory/memory.usage_in_bytes": "4096"}, memUsage{}, false},
 		{"none", nil, memUsage{}, false},
 	}

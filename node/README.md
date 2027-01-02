@@ -9,11 +9,12 @@ masters sitting behind a proxy that can't carry WebSockets). Inspired by
 
 | Group   | Fields |
 |---------|--------|
-| CPU     | usage % averaged between reports, temperature, model, physical / logical cores |
+| CPU     | usage % averaged between reports, split into user / system / steal / I/O wait, every core, temperature, model, physical / logical cores |
 | GPU     | model, usage %, temperature (NVIDIA through `nvidia-smi`, AMD through sysfs) |
-| Memory  | total / used / used % (cache and buffers count as free, like htop), swap total / used |
-| Disk    | total / used / used % of every local disk, **IO read & write** bytes + per-second speed |
-| Network | total sent / recv bytes and up / down speed of the physical interfaces |
+| Memory  | total / used / used % (cache and buffers count as free, like htop), cache, ZFS cache, swap total / used |
+| Disk    | total / used / used % of every local filesystem or pool, **IO read & write** of every physical disk |
+| Network | sent / recv bytes and up / down speed of every physical interface |
+| Processes | the ten programs using the most CPU and the ten using the most memory |
 | System  | OS name (also Proxmox VE, Synology, fnOS, Android), kernel, virtualization, public IPv4 / IPv6, uptime, load average (Linux), TCP / UDP connection count, process count |
 
 Per-second rates (disk IO, network) are derived on the node from the delta
@@ -23,6 +24,11 @@ Each disk counts once however often it is mounted: ZFS datasets are added up per
 pool, and a btrfs subvolume with a qgroup limit reports that limit. The public
 addresses come from an external echo service, asked every 30 minutes. The master
 stores them but never sends them to the browser.
+
+Processes are grouped by program and Docker container (or Proxmox VE guest), and
+memory they share counts once. Only the program's name leaves the machine, plus the
+script file for interpreters (`node server.js`): other arguments can hold
+passwords. Nothing of this is sent to guests of the dashboard.
 
 ## One-click install
 
@@ -114,6 +120,7 @@ the service. Self-updates rewrite the service file but leave that file alone.
 | `-memory-include-cache` | Count cache and buffers as used. |
 | `-cgroup-cpu`, `-cgroup-memory` | Measure against the container's limits. |
 | `-gpu=false` | Stop sampling GPU usage and temperature. |
+| `-processes=false` | Stop reporting processes. |
 | `-custom-ipv4`, `-custom-ipv6` | Report these addresses instead of looking them up. |
 | `-get-ip-addr-from-nic` | Read the addresses from the network interfaces. |
 

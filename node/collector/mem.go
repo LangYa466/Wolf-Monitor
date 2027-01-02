@@ -1,6 +1,7 @@
 package collector
 
-type memUsage struct{ total, used uint64 }
+// memUsage splits memory into used, cache the kernel can drop, and the rest.
+type memUsage struct{ total, used, cache uint64 }
 
 func (m memUsage) percent() float64 {
 	if m.total == 0 {

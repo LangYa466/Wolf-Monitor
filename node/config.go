@@ -67,7 +67,7 @@ func defaultConfig() Config {
 		Transport: "ws",
 		Interval:  3,
 		Insecure:  false,
-		Detect:    Detect{GPU: true},
+		Detect:    Detect{GPU: true, Processes: true},
 	}
 }
 

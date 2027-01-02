@@ -6,4 +6,6 @@ package collector
 // beside their disk.
 func wholeDisks() []string { return nil }
 
+func describeDisk(string) (model string, size uint64, ok bool) { return "", 0, true }
+
 func btrfsQuota(string) (limit, used uint64, ok bool) { return 0, 0, false }

@@ -18,7 +18,8 @@ type Options struct {
 	TrafficResetDay int    // 1-31 restarts traffic totals monthly; 0 is off
 	StateDir        string // where the monthly totals are saved
 
-	GPU bool // sample GPU usage and temperature
+	GPU       bool // sample GPU usage and temperature
+	Processes bool // report the top processes
 
 	IPv4, IPv6 string // replace the public address lookup
 	IPFromNIC  bool

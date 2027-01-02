@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -120,7 +121,38 @@ func TestDiskVolumes(t *testing.T) {
 		},
 	}
 	for _, c := range cases {
-		if got := fakeProbe(Options{}, c.mounts).measure(); got != c.want {
+		if _, got := fakeProbe(Options{}, c.mounts).measure(); got != c.want {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestVolumesAreNamed(t *testing.T) {
+	mounts := []fakeMount{
+		{"rpool/ROOT/pve-1", "/", "zfs", 350, 50, 300, ""},
+		{"rpool/data", "/rpool/data", "zfs", 320, 20, 300, ""},
+		{"/dev/vdb", "/srv/media/public", "xfs", 1000, 600, 400, ""},
+		{"/dev/vdb", "/srv/media", "xfs", 1000, 600, 400, ""},
+	}
+	cases := []struct {
+		name string
+		opts Options
+		want []volume
+	}{
+		{"pools by name, disks by shortest mount", Options{}, []volume{
+			{"/", "rpool", "zfs", diskSpace{370, 70, 300}},
+			{"/srv/media", "/dev/vdb", "xfs", diskSpace{1000, 600, 400}},
+		}},
+		{"listed", Options{Mountpoints: []string{"/srv/media"}, ZFSPools: []string{"tank"}}, []volume{
+			{"/srv/media", "", "", diskSpace{1000, 600, 400}},
+			{"", "tank", "zfs", diskSpace{1000, 400, 600}},
+		}},
+		{"fixed size hides the host's disk", Options{DiskTotal: 500, Mountpoints: []string{"/gone"}}, []volume{
+			{mount: "/", space: diskSpace{500, 0, 500}},
+		}},
+	}
+	for _, c := range cases {
+		if got, _ := fakeProbe(c.opts, mounts).measure(); !slices.Equal(got, c.want) {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
 		}
 	}
@@ -129,7 +161,7 @@ func TestDiskVolumes(t *testing.T) {
 func TestDiskRootFallback(t *testing.T) {
 	p := fakeProbe(Options{}, []fakeMount{{"/dev/sda1", "/", "ext4", 100, 40, 60, ""}})
 	p.partitions = func(bool) ([]disk.PartitionStat, error) { return nil, errors.New("no mountinfo") }
-	if got := p.measure(); got.total != 100 {
+	if _, got := p.measure(); got.total != 100 {
 		t.Errorf("without a mount table: got %+v", got)
 	}
 }
@@ -154,7 +186,7 @@ func TestBtrfsQuotaLimitsSpace(t *testing.T) {
 	for _, c := range cases {
 		p := fakeProbe(c.opts, mounts)
 		p.quota = c.quota
-		if got := p.measure(); got != c.want {
+		if _, got := p.measure(); got != c.want {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
 		}
 	}
@@ -176,7 +208,7 @@ func TestSelectedDisks(t *testing.T) {
 		{"both", Options{Mountpoints: []string{"/"}, ZFSPools: []string{"rpool"}}, diskSpace{150, 60, 90}},
 	}
 	for _, c := range cases {
-		if got := fakeProbe(c.opts, mounts).measure(); got != c.want {
+		if _, got := fakeProbe(c.opts, mounts).measure(); got != c.want {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
 		}
 	}

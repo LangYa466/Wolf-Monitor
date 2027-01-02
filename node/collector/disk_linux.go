@@ -30,6 +30,14 @@ func wholeDisks() []string {
 	return names
 }
 
+// describeDisk returns what sysfs knows about a disk, false for optical drives
+// and empty card readers.
+func describeDisk(name string) (model string, size uint64, ok bool) {
+	dir := filepath.Join("/sys/block", name)
+	sectors, _ := strconv.ParseUint(readTrimmed(dir, "size"), 10, 64) // always 512 bytes
+	return readTrimmed(dir, "device/model"), sectors * 512, sectors > 0 && !strings.HasPrefix(name, "sr")
+}
+
 // Bits of a qgroup's limit_flags (BTRFS_QGROUP_LIMIT_*).
 const (
 	qgroupMaxReferenced = 1 << 0

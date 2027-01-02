@@ -11,7 +11,7 @@ import (
 
 func TestDetectSettings(t *testing.T) {
 	cfg := defaultConfig()
-	file := `{"token":"x","month_rotate":5,"exclude_nics":"tun0, wg*","gpu":false,"include_mountpoint":"/;/my data"}`
+	file := `{"token":"x","month_rotate":5,"exclude_nics":"tun0, wg*","gpu":false,"processes":false,"include_mountpoint":"/;/my data"}`
 	if err := json.Unmarshal([]byte(file), &cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +47,8 @@ func TestBadSettingsAreIgnored(t *testing.T) {
 	}
 }
 
-func TestDefaultsSampleGPU(t *testing.T) {
-	if got := defaultConfig().collectorOptions(""); !reflect.DeepEqual(got, collector.Options{GPU: true}) {
+func TestDefaultsSampleEverything(t *testing.T) {
+	if got := defaultConfig().collectorOptions(""); !reflect.DeepEqual(got, collector.Options{GPU: true, Processes: true}) {
 		t.Errorf("got %+v", got)
 	}
 }

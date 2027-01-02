@@ -66,11 +66,12 @@ func main() {
 			log.Println("shutting down")
 			return
 		case <-ticker.C:
-			metrics := col.Collect(ctx)
+			metrics, detail := col.Collect(ctx)
 			report := collector.Report{
 				Token:    cfg.Token,
 				Host:     col.Host(),
 				Metrics:  metrics,
+				Detail:   detail,
 				ClientTS: time.Now().UnixMilli(),
 			}
 			if err := rep.Send(report); err != nil {

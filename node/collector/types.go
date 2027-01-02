@@ -6,7 +6,8 @@ type Report struct {
 	Token    string   `json:"token"`
 	Host     HostInfo `json:"host"`
 	Metrics  Metrics  `json:"metrics"`
-	ClientTS int64    `json:"clientTs"` // unix millis on the node when sampled
+	Detail   *Detail  `json:"detail,omitempty"` // only every few seconds
+	ClientTS int64    `json:"clientTs"`         // unix millis on the node when sampled
 }
 
 // HostInfo is mostly static information about the machine. It changes rarely
@@ -95,4 +96,68 @@ type Metrics struct {
 	TCPConns int `json:"tcpConns"`
 	UDPConns int `json:"udpConns"`
 	Procs    int `json:"procs"`
+}
+
+// Detail breaks Metrics down. Counters are cumulative and CPU times are in
+// milliseconds: the master averages between any two samples, so a lost report
+// costs nothing.
+type Detail struct {
+	At    int64     `json:"at"` // unix millis on the node
+	CPU   *CPUTimes `json:"cpu,omitempty"`
+	Cores []uint64  `json:"cores,omitempty"` // busy time of each logical core
+	// Memory the kernel gives back on demand. MemCache is free in MemUsed's
+	// terms, the ZFS cache (MemARC) is part of it.
+	MemCache uint64   `json:"memCache"`
+	MemARC   uint64   `json:"memArc,omitempty"`
+	Volumes  []Volume `json:"volumes"`
+	Disks    []Disk   `json:"disks"`
+	NICs     []NIC    `json:"nics"`
+	// Processes is absent when not sampled this time.
+	Processes []Process `json:"processes,omitempty"`
+}
+
+// CPUTimes is summed over all cores.
+type CPUTimes struct {
+	User   uint64 `json:"user"`
+	System uint64 `json:"system"`
+	IOWait uint64 `json:"iowait"`
+	Steal  uint64 `json:"steal"`
+	Idle   uint64 `json:"idle"`
+}
+
+// Volume is a filesystem or storage pool.
+type Volume struct {
+	Mount  string `json:"mount"` // "" for a pool measured as a whole
+	Device string `json:"device"`
+	FS     string `json:"fs"`
+	Total  uint64 `json:"total"`
+	Used   uint64 `json:"used"`
+	Free   uint64 `json:"free"`
+}
+
+// Disk is a physical disk.
+type Disk struct {
+	Name  string `json:"name"`
+	Model string `json:"model,omitempty"`
+	Size  uint64 `json:"size,omitempty"`
+	Read  uint64 `json:"read"`
+	Write uint64 `json:"write"`
+}
+
+// NIC is a network interface that counts towards the traffic totals.
+type NIC struct {
+	Name string `json:"name"`
+	Sent uint64 `json:"sent"`
+	Recv uint64 `json:"recv"`
+}
+
+// Process is a program using much CPU or memory: every process with the same
+// name in the same container.
+type Process struct {
+	Name      string  `json:"name"`
+	Container string  `json:"container,omitempty"`
+	PID       int     `json:"pid,omitempty"` // only when it is a single process
+	Count     int     `json:"count"`
+	CPU       float64 `json:"cpu"`    // percent of one core
+	Memory    uint64  `json:"memory"` // memory they share counts once
 }

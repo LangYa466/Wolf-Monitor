@@ -35,10 +35,13 @@ type Collector struct {
 	lastDiskRead  uint64
 	lastDiskWrite uint64
 
-	disks   *diskProbe
-	cgroup  cgroupCPU
-	nics    nicMeter
-	traffic *trafficMeter // nil unless totals restart monthly
+	disks     *diskProbe
+	cgroup    cgroupCPU
+	nics      nicMeter
+	traffic   *trafficMeter // nil unless totals restart monthly
+	processes processMeter
+
+	detailAt, processesAt time.Time // last samples
 }
 
 // New detects the hardware. version is this binary's build version, shown by
@@ -114,8 +117,9 @@ func (c *Collector) refreshIdentity() {
 }
 
 // Collect takes one live sample. The first call after start produces zero
-// rates (no previous snapshot); subsequent calls derive real rates.
-func (c *Collector) Collect(ctx context.Context) Metrics {
+// rates (no previous snapshot); subsequent calls derive real rates. The
+// breakdown is nil when the last one is only seconds old.
+func (c *Collector) Collect(ctx context.Context) (Metrics, *Detail) {
 	now := time.Now()
 	var elapsed float64
 	if !c.lastAt.IsZero() {
@@ -136,7 +140,7 @@ func (c *Collector) Collect(ctx context.Context) Metrics {
 	m.MemPercent = ram.percent()
 	m.SwapUsed = swap.used
 
-	space := c.disks.measure()
+	volumes, space := c.disks.measure()
 	m.DiskUsed = space.used
 	m.DiskPercent = space.usedPercent()
 
@@ -144,7 +148,9 @@ func (c *Collector) Collect(ctx context.Context) Metrics {
 	c.host.MemTotal, c.host.SwapTotal, c.host.DiskTotal = ram.total, swap.total, space.total
 	c.mu.Unlock()
 
-	if counters, err := disk.IOCountersWithContext(ctx, wholeDisks()...); err == nil {
+	readAt := time.Now()
+	counters, err := disk.IOCountersWithContext(ctx, wholeDisks()...)
+	if err == nil {
 		for _, v := range counters {
 			m.DiskReadBytes += v.ReadBytes
 			m.DiskWriteBytes += v.WriteBytes
@@ -154,7 +160,8 @@ func (c *Collector) Collect(ctx context.Context) Metrics {
 		c.lastDiskRead, c.lastDiskWrite = m.DiskReadBytes, m.DiskWriteBytes
 	}
 
-	if nics := c.opts.nicCounters(); nics != nil {
+	nics := c.opts.nicCounters()
+	if nics != nil {
 		for _, n := range nics {
 			m.NetSent += n.Sent
 			m.NetRecv += n.Recv
@@ -176,7 +183,10 @@ func (c *Collector) Collect(ctx context.Context) Metrics {
 	if procs, err := process.PidsWithContext(ctx); err == nil {
 		m.Procs = len(procs)
 	}
-	return m
+	if !due(&c.detailAt, now, detailInterval) {
+		return m, nil
+	}
+	return m, c.detail(ctx, readAt, ram, volumes, counters, nics)
 }
 
 // perSec converts two cumulative counters into a bytes/second rate, guarding

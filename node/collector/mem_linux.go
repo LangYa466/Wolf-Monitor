@@ -38,7 +38,25 @@ func parseMeminfo(meminfo string, includeCache bool) (ram, swap memUsage) {
 	if droppable := m["Cached"] + m["SReclaimable"] + m["Buffers"]; !includeCache && droppable <= ram.used {
 		ram.used = min(ram.used-droppable+m["Shmem"], ram.total)
 	}
+	ram.cache = less(less(ram.total, m["MemFree"]), ram.used)
 	swap.total = m["SwapTotal"]
 	swap.used = less(swap.total, m["SwapFree"]+m["SwapCached"])
 	return ram, swap
+}
+
+// zfsCache is the size of the ZFS read cache, which Linux counts as used. LXC
+// shows the host's here next to the container's own meminfo, so skip it then.
+func zfsCache() uint64 {
+	for line := range strings.Lines(readTrimmed(procPath("spl/kstat/zfs/arcstats"))) {
+		f := strings.Fields(line) // name, type, value
+		if len(f) != 3 || f[0] != "size" {
+			continue
+		}
+		if strings.Contains(readTrimmed(procPath("self/mountinfo")), " /proc/meminfo ") {
+			return 0
+		}
+		size, _ := strconv.ParseUint(f[2], 10, 64)
+		return size
+	}
+	return 0
 }

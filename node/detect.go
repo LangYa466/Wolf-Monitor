@@ -25,6 +25,7 @@ type Detect struct {
 	CgroupCPU          bool   `json:"cgroup_cpu"`
 	CgroupMemory       bool   `json:"cgroup_memory"`
 	GPU                bool   `json:"gpu"`
+	Processes          bool   `json:"processes"`
 	CustomIPv4         string `json:"custom_ipv4"`
 	CustomIPv6         string `json:"custom_ipv6"`
 	IPFromNIC          bool   `json:"get_ip_addr_from_nic"`
@@ -50,6 +51,7 @@ func (d *Detect) options() []option {
 		{"cgroup-cpu", &d.CgroupCPU, "measure CPU usage against the container's limit"},
 		{"cgroup-memory", &d.CgroupMemory, "measure memory against the container's limit"},
 		{"gpu", &d.GPU, "report GPU usage and temperature"},
+		{"processes", &d.Processes, "report the processes using the most CPU and memory"},
 		{"custom-ipv4", &d.CustomIPv4, "report this IPv4 address instead of looking it up"},
 		{"custom-ipv6", &d.CustomIPv6, "report this IPv6 address instead of looking it up"},
 		{"get-ip-addr-from-nic", &d.IPFromNIC, "read IP addresses from the network interfaces"},
@@ -98,6 +100,7 @@ func (d Detect) collectorOptions(stateDir string) collector.Options {
 		CgroupMemory:       d.CgroupMemory,
 		StateDir:           stateDir,
 		GPU:                d.GPU,
+		Processes:          d.Processes,
 		IPv4:               checkIP("custom-ipv4", d.CustomIPv4, netip.Addr.Is4),
 		IPv6:               checkIP("custom-ipv6", d.CustomIPv6, netip.Addr.Is6),
 		IPFromNIC:          d.IPFromNIC,

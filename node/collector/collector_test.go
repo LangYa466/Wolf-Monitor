@@ -13,10 +13,17 @@ import (
 // Runs the real system calls on whatever OS the tests run on.
 func TestCollectOnThisMachine(t *testing.T) {
 	dir := t.TempDir()
-	c := New(Options{GPU: true, TrafficResetDay: 1, StateDir: dir}, "1.2.3")
-	c.Collect(t.Context())
+	c := New(Options{GPU: true, Processes: true, TrafficResetDay: 1, StateDir: dir}, "1.2.3")
+	_, before := c.Collect(t.Context())
 	time.Sleep(300 * time.Millisecond)
-	m, h := c.Collect(t.Context()), c.Host()
+	m, skipped := c.Collect(t.Context())
+	h := c.Host()
+	if before == nil || skipped != nil {
+		t.Fatalf("breakdown: first %v, then %v, want it only once in %s", before, skipped, detailInterval)
+	}
+	c.detailAt, c.processesAt = time.Time{}, time.Time{}
+	total, after := c.Collect(t.Context())
+	checkDetail(t, h, total, before, after)
 
 	hostname, _ := os.Hostname()
 	if h.Hostname != hostname || h.AgentVersion != "1.2.3" || h.TrafficResetDay != 1 {
@@ -43,6 +50,42 @@ func TestCollectOnThisMachine(t *testing.T) {
 	c.Close()
 	if _, err := os.Stat(filepath.Join(dir, "traffic.json")); err != nil {
 		t.Errorf("monthly totals not saved: %v", err)
+	}
+}
+
+func checkDetail(t *testing.T, h HostInfo, m Metrics, before, after *Detail) {
+	t.Helper()
+	if after.CPU == nil || len(after.Cores) != h.CPUCores {
+		t.Fatalf("%d cores, want %d; times %+v", len(after.Cores), h.CPUCores, after.CPU)
+	}
+	var busy uint64
+	for _, c := range after.Cores {
+		busy += c
+	}
+	if c := after.CPU; c.Idle <= before.CPU.Idle || busy != c.User+c.System+c.Steal || after.At <= before.At {
+		t.Errorf("CPU went from %+v to %+v with %d ms busy on all cores", before.CPU, c, busy)
+	}
+	if m.MemUsed+after.MemCache > h.MemTotal || after.MemARC > m.MemUsed {
+		t.Errorf("memory: used %d + cache %d of %d, ARC %d", m.MemUsed, after.MemCache, h.MemTotal, after.MemARC)
+	}
+	var volumes Volume
+	for _, v := range after.Volumes {
+		volumes.Total += v.Total
+		volumes.Used += v.Used
+	}
+	if volumes.Total != h.DiskTotal || volumes.Used == 0 {
+		t.Errorf("volumes %+v add up to %d, want %d", after.Volumes, volumes.Total, h.DiskTotal)
+	}
+	if before.Processes != nil || len(after.Processes) == 0 || len(after.Processes) > 2*topPrograms {
+		t.Errorf("processes: first %v, then %d", before.Processes, len(after.Processes))
+	}
+	for _, p := range after.Processes {
+		if p.Name == "" || p.Count < 1 || (p.PID == 0) != (p.Count > 1) || p.CPU < 0 || p.CPU > 100*float64(h.CPUCores)*2 {
+			t.Errorf("process %+v", p)
+		}
+	}
+	if b, err := json.Marshal(after); err != nil || len(b) > 24<<10 {
+		t.Errorf("breakdown of %d bytes leaves no room in the master's 32000: %v", len(b), err)
 	}
 }
 

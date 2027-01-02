@@ -3,6 +3,7 @@ package collector
 import (
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"os/exec"
 	"regexp"
@@ -49,8 +50,10 @@ func (d diskSpace) usedPercent() float64 {
 
 // volume is one pool of space, however many times it is mounted.
 type volume struct {
-	mount string // shortest mountpoint
-	space diskSpace
+	mount  string // shortest mountpoint
+	device string
+	fstype string
+	space  diskSpace
 }
 
 // diskProbe measures local storage. The function fields are its view of the
@@ -80,17 +83,21 @@ func newDiskProbe(opts Options) *diskProbe {
 	}
 }
 
-func (d *diskProbe) measure() diskSpace {
-	var sum diskSpace
-	var mounts []string
-	if len(d.opts.Mountpoints) > 0 || len(d.opts.ZFSPools) > 0 {
-		mounts = d.opts.Mountpoints
-		sum = d.selected()
+// measure returns every volume that counts, and their sum.
+func (d *diskProbe) measure() ([]volume, diskSpace) {
+	var volumes []volume
+	mounts := d.opts.Mountpoints
+	if len(mounts) > 0 || len(d.opts.ZFSPools) > 0 {
+		volumes = d.selected()
 	} else {
-		for _, v := range d.volumes() {
+		volumes = d.volumes()
+		for _, v := range volumes {
 			mounts = append(mounts, v.mount)
-			sum = sum.plus(v.space)
 		}
+	}
+	var sum diskSpace
+	for _, v := range volumes {
+		sum = sum.plus(v.space)
 	}
 	if total := d.opts.DiskTotal; total > 0 {
 		used, ok := d.scan.latest(mounts)
@@ -99,8 +106,9 @@ func (d *diskProbe) measure() diskSpace {
 		}
 		used = min(used, total)
 		sum = diskSpace{total: total, used: used, free: total - used}
+		volumes = []volume{{mount: d.root, space: sum}}
 	}
-	return sum
+	return volumes, sum
 }
 
 // volumes lists local storage: every disk once, plus the root whatever it is
@@ -126,7 +134,11 @@ func (d *diskProbe) volumes() []volume {
 		key := volumeKey(p)
 		v := byKey[key]
 		if v == nil {
-			byKey[key] = &volume{p.Mountpoint, space}
+			v = &volume{p.Mountpoint, p.Device, p.Fstype, space}
+			if zfs {
+				v.device = strings.TrimPrefix(key, zfsKey)
+			}
+			byKey[key] = v
 			continue
 		}
 		if len(p.Mountpoint) < len(v.mount) {
@@ -143,7 +155,7 @@ func (d *diskProbe) volumes() []volume {
 	}
 	if len(byKey) == 0 {
 		if space, ok := d.space(d.root, ""); ok {
-			return []volume{{d.root, space}}
+			return []volume{{mount: d.root, space: space}}
 		}
 	}
 	out := make([]volume, 0, len(byKey))
@@ -169,11 +181,13 @@ func (d *diskProbe) counts(p disk.PartitionStat) bool {
 	return d.local(p)
 }
 
+const zfsKey = "zfs:"
+
 func volumeKey(p disk.PartitionStat) string {
 	switch p.Fstype {
 	case "zfs":
 		pool, _, _ := strings.Cut(p.Device, "/")
-		return "zfs:" + pool
+		return zfsKey + pool
 	case "apfs":
 		if m := apfsVolume.FindStringSubmatch(p.Device); m != nil {
 			return m[1]
@@ -202,28 +216,26 @@ func (d *diskProbe) space(mount, fstype string) (diskSpace, bool) {
 	return s, true
 }
 
-// selected sums only what the operator listed.
-func (d *diskProbe) selected() diskSpace {
-	var sum diskSpace
+// selected lists only what the operator asked for.
+func (d *diskProbe) selected() []volume {
+	var out []volume
 	for _, mount := range d.opts.Mountpoints {
 		if s, ok := d.space(mount, ""); ok {
-			sum = sum.plus(s)
+			out = append(out, volume{mount: mount, space: s})
 		}
 	}
 	if len(d.opts.ZFSPools) == 0 {
-		return sum
+		return out
 	}
 	pools := parseZpools(d.zpoolList())
-	if slices.Contains(d.opts.ZFSPools, "*") {
-		for _, s := range pools {
-			sum = sum.plus(s)
-		}
-		return sum
+	names := d.opts.ZFSPools
+	if slices.Contains(names, "*") {
+		names = slices.Sorted(maps.Keys(pools))
 	}
 	var missing []string
-	for _, name := range d.opts.ZFSPools {
+	for _, name := range names {
 		if s, ok := pools[name]; ok {
-			sum = sum.plus(s)
+			out = append(out, volume{device: name, fstype: "zfs", space: s})
 		} else {
 			missing = append(missing, name)
 		}
@@ -234,7 +246,7 @@ func (d *diskProbe) selected() diskSpace {
 			log.Printf("[disk] ZFS pools not found: %s", m)
 		}
 	}
-	return sum
+	return out
 }
 
 func listZpools() string {
